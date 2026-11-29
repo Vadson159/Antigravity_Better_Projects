@@ -1,6 +1,11 @@
-# Personal conversation color assignments (UUID -> color)
+# Personal style & color assignments
+styles.json
+styles.json.tmp
 colors.json
 colors.json.tmp
+
+# Local extracted icon preview gallery
+extracted_icons/
 
 # Python caches
 __pycache__/

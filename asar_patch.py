@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Idempotent ASAR patcher for Antigravity Color Labels.
+"""Idempotent ASAR patcher for Antigravity Better Projects.
 
 Adds minimal loader hooks into dist/utils.js, dist/preload.js, and
 dist/ipcHandlers.js inside app.asar, delegating all logic to external files
-in the mod directory (main_hook.js, mod.js, mod.css).
+in the mod directory (main_hook.js, mod.js, mod.css, icons_catalog.json).
 
 Preserves all unpacked entries, Chromium pickle header alignment, and SHA256
 integrity metadata. Validates patched JS syntax with `node --check` before
@@ -32,6 +32,7 @@ CTX_START = "/* AG_COLOR_MOD_CTX_START */"
 CTX_END = "/* AG_COLOR_MOD_CTX_END */"
 BLOCK_SIZE = 4 * 1024 * 1024
 
+
 def find_default_asar() -> Path:
     """Locate Antigravity's app.asar across Windows, macOS, and Linux."""
     candidates: list[Path] = []
@@ -39,11 +40,11 @@ def find_default_asar() -> Path:
         local_app_data = os.environ.get("LOCALAPPDATA")
         if local_app_data:
             candidates.extend([
-                Path(local_app_data) / "Programs" / "antigravity" / "resources" / "app.asar",
                 Path(local_app_data) / "Programs" / "Antigravity" / "resources" / "app.asar",
+                Path(local_app_data) / "Programs" / "antigravity" / "resources" / "app.asar",
             ])
         candidates.append(
-            Path.home() / "AppData" / "Local" / "Programs" / "antigravity" / "resources" / "app.asar"
+            Path.home() / "AppData" / "Local" / "Programs" / "Antigravity" / "resources" / "app.asar"
         )
     elif sys.platform == "darwin":
         candidates.extend([
@@ -182,7 +183,7 @@ function __agAttachColorMod(win, hubContents) {{
         const __mod = require({main_hook_js});
         __mod?.attach?.(win, hubContents, require('electron'));
     }} catch (err) {{
-        console.warn('[AgColorMod] Failed to load main_hook.js:', err?.message || err);
+        console.warn('[AgBetterProjects] Failed to load main_hook.js:', err?.message || err);
     }}
 }}
 {MARKER_END}
@@ -195,6 +196,30 @@ def build_preload_hook_block() -> str:
 try {{
     const __agElectron = require('electron');
     __agElectron.contextBridge.exposeInMainWorld('__agColorMod', {{
+        // V2 unified styles API (chats + projects, custom hex colors + icons)
+        loadState: () => __agElectron.ipcRenderer.invoke('ag-color-mod:load-state'),
+        saveState: (state) => __agElectron.ipcRenderer.invoke('ag-color-mod:save-state', state),
+        getCatalog: () => __agElectron.ipcRenderer.invoke('ag-color-mod:get-catalog'),
+        onStateChanged: (callback) => {{
+            const handler = (_event, state) => {{
+                try {{ callback(state); }} catch {{}}
+            }};
+            __agElectron.ipcRenderer.on('ag-color-mod:state-changed', handler);
+            return () => {{
+                __agElectron.ipcRenderer.removeListener('ag-color-mod:state-changed', handler);
+            }};
+        }},
+        onOpenPicker: (callback) => {{
+            const handler = (_event, payload) => {{
+                try {{ callback(payload); }} catch {{}}
+            }};
+            __agElectron.ipcRenderer.on('ag-color-mod:open-picker', handler);
+            return () => {{
+                __agElectron.ipcRenderer.removeListener('ag-color-mod:open-picker', handler);
+            }};
+        }},
+        setCtxTarget: (target) => __agElectron.ipcRenderer.send('ag-color-mod:set-ctx-target', target),
+        // Legacy V1 compatibility aliases
         load: () => __agElectron.ipcRenderer.invoke('ag-color-mod:load'),
         save: (colors) => __agElectron.ipcRenderer.invoke('ag-color-mod:save', colors),
         onChanged: (callback) => {{
@@ -208,13 +233,57 @@ try {{
         }},
     }});
 
-    const __agSendCtxTarget = (e) => {{
+    const __agResolveCtxTarget = (e) => {{
         try {{
             const raw = e?.target;
             const el = raw instanceof Element ? raw : raw?.parentElement;
-            const row = el?.closest?.('[data-cascade-id]');
-            const id = row?.getAttribute?.('data-cascade-id') || null;
-            __agElectron.ipcRenderer.send('ag-color-mod:set-ctx-target', id);
+            if (!el) return null;
+
+            const chatRow = el.closest?.('[data-cascade-id]');
+            if (chatRow) {{
+                const id = chatRow.getAttribute('data-cascade-id');
+                if (id) {{
+                    const link = chatRow.querySelector('a[aria-label]');
+                    const label = (link?.getAttribute('aria-label') || chatRow.textContent || '').trim().slice(0, 120);
+                    return {{ kind: 'chat', id, label, x: e?.clientX || 0, y: e?.clientY || 0 }};
+                }}
+            }}
+
+            const projContainer = el.closest?.('[data-testid="project-header-container"]')
+                || el.closest?.('[data-testid="project-header"]')?.closest?.('[data-testid="project-header-container"]')
+                || el.closest?.('[data-testid="project-header"]');
+            if (projContainer) {{
+                const headerBtn = projContainer.matches?.('[data-testid="project-header"]')
+                    ? projContainer
+                    : projContainer.querySelector?.('[data-testid="project-header"]');
+                const label = (
+                    headerBtn?.getAttribute('data-project-label')
+                    || headerBtn?.querySelector?.('.truncate')?.textContent
+                    || headerBtn?.textContent
+                    || ''
+                ).trim();
+                let projectId = null;
+                const addLink = projContainer.querySelector?.('[data-testid="project-header-actions"] a[href*="project="]')
+                    || projContainer.querySelector?.('a[href*="project="]');
+                if (addLink) {{
+                    try {{
+                        const parsed = new URL(addLink.getAttribute('href') || '', window.location.href);
+                        projectId = parsed.searchParams.get('project');
+                    }} catch {{}}
+                }}
+                const id = projectId ? ('id:' + projectId) : (label ? ('label:' + label) : null);
+                if (id) {{
+                    return {{ kind: 'project', id, label, x: e?.clientX || 0, y: e?.clientY || 0 }};
+                }}
+            }}
+        }} catch {{}}
+        return null;
+    }};
+
+    const __agSendCtxTarget = (e) => {{
+        try {{
+            const target = __agResolveCtxTarget(e);
+            __agElectron.ipcRenderer.send('ag-color-mod:set-ctx-target', target);
         }} catch {{}}
     }};
 
@@ -342,7 +411,11 @@ def check_status(asar_path: Path) -> tuple[bool, bool, bool]:
     ipc_js = read_asar_file(header, payload, "dist/ipcHandlers.js").decode("utf-8", errors="replace")
     return (
         (MARKER_START in utils_js and CALL_START in utils_js),
-        (MARKER_START in preload_js and "ag-color-mod:set-ctx-target" in preload_js),
+        (
+            MARKER_START in preload_js
+            and "ag-color-mod:load-state" in preload_js
+            and "ag-color-mod:set-ctx-target" in preload_js
+        ),
         (CTX_START in ipc_js),
     )
 
@@ -441,7 +514,7 @@ def do_unpatch(asar_path: Path) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="AntigravityColorMod ASAR patcher")
+    parser = argparse.ArgumentParser(description="Antigravity Better Projects ASAR patcher")
     parser.add_argument(
         "--action",
         choices=("patch", "unpatch", "status"),

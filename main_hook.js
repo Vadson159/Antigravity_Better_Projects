@@ -15,45 +15,112 @@ function getElectron() {
 }
 
 const MOD_DIR = __dirname;
-const COLORS_FILE = path.join(MOD_DIR, 'colors.json');
+const STYLES_FILE = path.join(MOD_DIR, 'styles.json');
+const LEGACY_COLORS_FILE = path.join(MOD_DIR, 'colors.json');
+const CATALOG_FILE = path.join(MOD_DIR, 'icons_catalog.json');
+
+const LEGACY_PRESET_HEX = {
+  red: '#e05252',
+  orange: '#e0823d',
+  yellow: '#d9b53b',
+  green: '#42b86e',
+  teal: '#2fb8a6',
+  blue: '#4a90e2',
+  violet: '#9d6be8',
+  pink: '#e05c9c',
+  gray: '#8e949e',
+};
+
+const QUICK_PRESETS = [
+  { id: 'red', hex: '#e05252' },
+  { id: 'orange', hex: '#e0823d' },
+  { id: 'yellow', hex: '#d9b53b' },
+  { id: 'green', hex: '#42b86e' },
+  { id: 'teal', hex: '#2fb8a6' },
+  { id: 'blue', hex: '#4a90e2' },
+  { id: 'violet', hex: '#9d6be8' },
+  { id: 'pink', hex: '#e05c9c' },
+  { id: 'gray', hex: '#8e949e' },
+];
+
+const VALID_FILL_MODES = new Set(['subtle', 'medium', 'strong', 'icon']);
+const ICON_ID_RE = /^(?:folder|file|mat):[A-Za-z0-9_.\-]+$/;
+const HEX6_RE = /^#([0-9a-f]{6})$/i;
+const HEX3_RE = /^#([0-9a-f]{3})$/i;
 
 const I18N = {
   en: {
-    menuTitle: 'Chat Color',
+    customizeChat: 'Customize Chat…',
+    customizeProject: 'Customize Folder…',
+    chatColor: 'Chat Color',
+    projectColor: 'Folder Color',
+    chatIcon: 'Chat Icon',
+    projectIcon: 'Folder Icon',
+    chooseFromPalette: 'Choose Color from Palette…',
+    chooseIcon: 'Choose Icon…',
+    resetIcon: 'Reset Icon',
+    resetAll: 'Reset Color & Icon',
+    recentHeader: 'Recent Colors',
     none: 'No Color',
     colors: {
       red: 'Red',
       orange: 'Orange',
       yellow: 'Yellow',
       green: 'Green',
+      teal: 'Teal',
       blue: 'Blue',
       violet: 'Violet',
+      pink: 'Pink',
       gray: 'Gray',
     },
   },
   ru: {
-    menuTitle: 'Цвет чата',
+    customizeChat: 'Настроить цвет и иконку…',
+    customizeProject: 'Настроить папку (цвет и иконка)…',
+    chatColor: 'Цвет чата',
+    projectColor: 'Цвет папки',
+    chatIcon: 'Иконка чата',
+    projectIcon: 'Иконка папки',
+    chooseFromPalette: 'Выбрать цвет из палитры…',
+    chooseIcon: 'Выбрать иконку…',
+    resetIcon: 'Сбросить иконку',
+    resetAll: 'Сбросить цвет и иконку',
+    recentHeader: 'Недавние цвета',
     none: 'Без цвета',
     colors: {
       red: 'Красный',
       orange: 'Оранжевый',
       yellow: 'Жёлтый',
       green: 'Зелёный',
+      teal: 'Бирюзовый',
       blue: 'Синий',
       violet: 'Фиолетовый',
+      pink: 'Розовый',
       gray: 'Серый',
     },
   },
   uk: {
-    menuTitle: 'Колір чату',
+    customizeChat: 'Налаштувати колір та іконку…',
+    customizeProject: 'Налаштувати теку (колір та іконка)…',
+    chatColor: 'Колір чату',
+    projectColor: 'Колір теки',
+    chatIcon: 'Іконка чату',
+    projectIcon: 'Іконка теки',
+    chooseFromPalette: 'Обрати колір із палітри…',
+    chooseIcon: 'Обрати іконку…',
+    resetIcon: 'Скинути іконку',
+    resetAll: 'Скинути колір та іконку',
+    recentHeader: 'Нещодавні кольори',
     none: 'Без кольору',
     colors: {
       red: 'Червоний',
       orange: 'Помаранчевий',
       yellow: 'Жовтий',
       green: 'Зелений',
+      teal: 'Бірюзовий',
       blue: 'Синій',
       violet: 'Фіолетовий',
+      pink: 'Рожевий',
       gray: 'Сірий',
     },
   },
@@ -76,17 +143,6 @@ function getStrings() {
   return I18N.en;
 }
 
-const PALETTE = [
-  { id: 'red', rgb: [224, 82, 82] },
-  { id: 'orange', rgb: [224, 130, 61] },
-  { id: 'yellow', rgb: [217, 181, 59] },
-  { id: 'green', rgb: [66, 184, 110] },
-  { id: 'blue', rgb: [74, 144, 226] },
-  { id: 'violet', rgb: [157, 107, 232] },
-  { id: 'gray', rgb: [142, 148, 158] },
-];
-const VALID_COLORS = new Set(PALETTE.map((p) => p.id));
-
 const CONVERSATION_MENU_LABELS = new Set([
   'Rename',
   'Pin',
@@ -101,9 +157,27 @@ const CONVERSATION_MENU_LABELS = new Set([
   'Delete Permanently',
 ]);
 
+const PROJECT_MENU_LABELS = new Set([
+  'Pin Project',
+  'Unpin Project',
+  'Copy Project Name',
+  'Project Settings',
+  'Archive Project',
+  'Delete Project',
+  'Pin Workspace',
+  'Unpin Workspace',
+  'Copy Workspace Name',
+  'Workspace Settings',
+  'Archive Workspace',
+  'Delete Workspace',
+  'Open in Cider',
+]);
+
 const trackedContents = new Set();
 const ctxTargetBySender = new Map();
 const iconCache = new Map();
+const MAX_ICON_CACHE = 160;
+let cachedCatalog = null;
 let ipcRegistered = false;
 let quitHookRegistered = false;
 let updatePending = false;
@@ -112,6 +186,137 @@ let cachedAsarSha = '';
 let cachedAsarMtimeMs = 0;
 
 const UPDATE_PENDING_STATES = new Set(['downloading', 'downloaded', 'updating', 'ready']);
+
+// --- Color & validation helpers ---
+function normalizeHex(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (LEGACY_PRESET_HEX[trimmed]) return LEGACY_PRESET_HEX[trimmed];
+  if (HEX6_RE.test(trimmed)) return trimmed;
+  const m3 = HEX3_RE.exec(trimmed);
+  if (m3) {
+    const s = m3[1];
+    return `#${s[0]}${s[0]}${s[1]}${s[1]}${s[2]}${s[2]}`;
+  }
+  return null;
+}
+
+function hexToRgb(hex) {
+  const norm = normalizeHex(hex);
+  if (!norm) return null;
+  const n = parseInt(norm.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+function sanitizeIconId(val) {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  return ICON_ID_RE.test(trimmed) ? trimmed : null;
+}
+
+function sanitizeFillMode(val) {
+  return typeof val === 'string' && VALID_FILL_MODES.has(val) ? val : undefined;
+}
+
+function sanitizeEntry(raw, allowLabel) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  const color = normalizeHex(raw.color);
+  if (color) out.color = color;
+  const fill = sanitizeFillMode(raw.fill);
+  if (fill && fill !== 'medium') out.fill = fill;
+  const icon = sanitizeIconId(raw.icon);
+  if (icon) out.icon = icon;
+  if (allowLabel && typeof raw.label === 'string' && raw.label.trim()) {
+    out.label = raw.label.trim().slice(0, 140);
+  }
+  if (!out.color && !out.icon) return null;
+  return out;
+}
+
+function createEmptyState() {
+  return {
+    version: 2,
+    chats: {},
+    projects: {},
+    recentColors: [],
+    recentIcons: [],
+  };
+}
+
+function sanitizeState(raw) {
+  const out = createEmptyState();
+  if (!raw || typeof raw !== 'object') return out;
+
+  // Support legacy flat map ({ cascadeId: 'red' })
+  if (!raw.chats && !raw.projects && raw.version !== 2) {
+    for (const [k, v] of Object.entries(raw)) {
+      const hex = normalizeHex(v);
+      if (typeof k === 'string' && k.length > 0 && hex) {
+        out.chats[k] = { color: hex };
+      }
+    }
+    return out;
+  }
+
+  if (raw.chats && typeof raw.chats === 'object') {
+    for (const [k, v] of Object.entries(raw.chats)) {
+      if (typeof k !== 'string' || !k) continue;
+      if (typeof v === 'string') {
+        const hex = normalizeHex(v);
+        if (hex) out.chats[k] = { color: hex };
+      } else {
+        const clean = sanitizeEntry(v, false);
+        if (clean) out.chats[k] = clean;
+      }
+    }
+  }
+
+  if (raw.projects && typeof raw.projects === 'object') {
+    for (const [k, v] of Object.entries(raw.projects)) {
+      if (typeof k !== 'string' || !k) continue;
+      const clean = sanitizeEntry(v, true);
+      if (clean) out.projects[k] = clean;
+    }
+  }
+
+  if (Array.isArray(raw.recentColors)) {
+    const seen = new Set();
+    for (const c of raw.recentColors) {
+      const hex = normalizeHex(c);
+      if (hex && !seen.has(hex)) {
+        seen.add(hex);
+        out.recentColors.push(hex);
+        if (out.recentColors.length >= 12) break;
+      }
+    }
+  }
+
+  if (Array.isArray(raw.recentIcons)) {
+    const seen = new Set();
+    for (const ic of raw.recentIcons) {
+      const clean = sanitizeIconId(ic);
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        out.recentIcons.push(clean);
+        if (out.recentIcons.length >= 16) break;
+      }
+    }
+  }
+
+  return out;
+}
+
+function toLegacyChatColorsMap(state) {
+  const legacy = {};
+  for (const [id, entry] of Object.entries(state.chats || {})) {
+    if (entry && entry.color) {
+      legacy[id] = entry.color;
+    }
+  }
+  return legacy;
+}
 
 function getAsarPath() {
   try {
@@ -131,7 +336,6 @@ function hasNewPendingUpdate() {
     const infoPath = path.join(localAppData, 'antigravity-updater', 'pending', 'update-info.json');
     if (!fs.existsSync(infoPath)) return false;
     const st = fs.statSync(infoPath);
-    // Ignore leftover update-info.json older than the currently installed app.asar
     if (cachedAsarMtimeMs > 0 && st.mtimeMs <= cachedAsarMtimeMs + 5000) {
       return false;
     }
@@ -153,7 +357,6 @@ function findPythonForWatcher() {
   ];
   const isStoreStub = (p) => p.toLowerCase().includes('\\windowsapps\\');
 
-  // Prefer real pythonw.exe (no console window), then real python.exe, then fallback
   for (const exeName of ['pythonw.exe', 'python.exe']) {
     let stubFallback = null;
     for (const dir of extraDirs) {
@@ -195,10 +398,10 @@ function spawnPostUpdateWatcher(reason) {
       windowsHide: true,
     });
     child.unref();
-    console.log(`[AgColorMod] Spawned post-update auto-repatch watcher (${reason}, py=${py})`);
+    console.log(`[AgBetterProjects] Spawned post-update auto-repatch watcher (${reason}, py=${py})`);
   } catch (err) {
     watcherSpawned = false;
-    console.warn('[AgColorMod] Failed to spawn post-update watcher:', err?.message || err);
+    console.warn('[AgBetterProjects] Failed to spawn post-update watcher:', err?.message || err);
   }
 }
 
@@ -206,7 +409,6 @@ function ensureQuitUpdateHook() {
   if (quitHookRegistered) return;
   quitHookRegistered = true;
 
-  // Record current patched app.asar hash and mtime once so watcher can detect replacement
   try {
     const asarPath = getAsarPath();
     if (asarPath) {
@@ -249,7 +451,7 @@ function spyUpdaterStateOnContents(hubContents) {
   } catch {}
 }
 
-// --- Minimal pure-JS PNG encoder for crisp HiDPI rounded-square menu icons ---
+// --- Minimal pure-JS PNG encoder for crisp HiDPI menu icons ---
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -284,8 +486,8 @@ function encodeRgbaPng(width, height, rgba) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);
   ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
+  ihdr[8] = 8;
+  ihdr[9] = 6;
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
@@ -293,7 +495,7 @@ function encodeRgbaPng(width, height, rgba) {
   const stride = width * 4;
   const raw = Buffer.alloc((stride + 1) * height);
   for (let y = 0; y < height; y++) {
-    raw[y * (stride + 1)] = 0; // filter: None
+    raw[y * (stride + 1)] = 0;
     rgba.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
   }
   const compressed = zlib.deflateSync(raw, { level: 6 });
@@ -315,13 +517,32 @@ function distToSegment(px, py, x1, y1, x2, y2) {
   return Math.hypot(px - cx, py - cy);
 }
 
+function hsvToRgb(h, s, v) {
+  const c = v * s;
+  const hp = ((h % 360) + 360) % 360 / 60;
+  const x = c * (1 - Math.abs((hp % 2) - 1));
+  let r = 0, g = 0, b = 0;
+  if (hp < 1) { r = c; g = x; }
+  else if (hp < 2) { r = x; g = c; }
+  else if (hp < 3) { g = c; b = x; }
+  else if (hp < 4) { g = x; b = c; }
+  else if (hp < 5) { r = x; b = c; }
+  else { r = c; b = x; }
+  const m = v - c;
+  return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+}
+
 function buildSwatchPng(rgb, checked) {
-  const size = 28; // 14x14 DIP @ 2x scaleFactor
+  const size = 28; // 14x14 DIP @ 2x
   const rgba = Buffer.alloc(size * size * 4);
   const pad = 3;
   const radius = 5.5;
   const half = size / 2;
   const boxHalf = half - pad - radius;
+
+  // Determine high-contrast checkmark color (dark check on very bright colors)
+  const luma = rgb ? (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255 : 0;
+  const checkVal = luma > 0.72 ? 20 : 255;
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
@@ -329,7 +550,6 @@ function buildSwatchPng(rgb, checked) {
       const px = x + 0.5;
       const py = y + 0.5;
 
-      // Signed distance to rounded square
       const qx = Math.abs(px - half) - boxHalf;
       const qy = Math.abs(py - half) - boxHalf;
       const outside = Math.hypot(Math.max(qx, 0), Math.max(qy, 0));
@@ -345,7 +565,6 @@ function buildSwatchPng(rgb, checked) {
       let a = rgb ? alpha : 0;
 
       if (!rgb) {
-        // "None" swatch: subtle rounded outline + diagonal slash
         const borderAlpha = sd > -2.0 ? Math.max(0, Math.min(1, Math.min(0.75 - sd, sd + 2.2))) : 0;
         const slashDist = distToSegment(px, py, pad + 3.5, size - pad - 3.5, size - pad - 3.5, pad + 3.5);
         const slashAlpha = sd <= -0.5 ? Math.max(0, Math.min(1, 1.4 - slashDist)) : 0;
@@ -361,7 +580,6 @@ function buildSwatchPng(rgb, checked) {
           a = borderAlpha * 0.55;
         }
       } else {
-        // Subtle light rim on active swatch or soft edge
         if (sd > -1.3) {
           const rim = checked ? 0.55 : 0.14;
           r = Math.round(r + (255 - r) * rim);
@@ -374,9 +592,9 @@ function buildSwatchPng(rgb, checked) {
           const cd = Math.min(d1, d2);
           const checkAlpha = Math.max(0, Math.min(1, 1.9 - cd));
           if (checkAlpha > 0) {
-            r = Math.round(r * (1 - checkAlpha) + 255 * checkAlpha);
-            g = Math.round(g * (1 - checkAlpha) + 255 * checkAlpha);
-            b = Math.round(b * (1 - checkAlpha) + 255 * checkAlpha);
+            r = Math.round(r * (1 - checkAlpha) + checkVal * checkAlpha);
+            g = Math.round(g * (1 - checkAlpha) + checkVal * checkAlpha);
+            b = Math.round(b * (1 - checkAlpha) + checkVal * checkAlpha);
           }
         }
       }
@@ -390,40 +608,84 @@ function buildSwatchPng(rgb, checked) {
   return encodeRgbaPng(size, size, rgba);
 }
 
-function getSwatchIcon(colorId, checked) {
-  const key = `${colorId || 'none'}:${checked ? 1 : 0}`;
-  if (iconCache.has(key)) return iconCache.get(key);
-  const meta = PALETTE.find((p) => p.id === colorId);
-  const png = buildSwatchPng(meta ? meta.rgb : null, Boolean(checked));
+function buildColorWheelPng() {
+  const size = 28;
+  const rgba = Buffer.alloc(size * size * 4);
+  const cx = size / 2;
+  const cy = size / 2;
+  const outerR = 11.2;
+  const innerR = 4.6;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const dx = x + 0.5 - cx;
+      const dy = y + 0.5 - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > outerR + 0.8 || dist < innerR - 0.8) continue;
+      const aOut = Math.max(0, Math.min(1, outerR + 0.6 - dist));
+      const aIn = Math.max(0, Math.min(1, dist - (innerR - 0.6)));
+      const a = Math.min(aOut, aIn);
+      if (a <= 0) continue;
+      const angle = (Math.atan2(dy, dx) * 180) / Math.PI + 180;
+      const [r, g, b] = hsvToRgb(angle, 0.88, 0.96);
+      const idx = (y * size + x) * 4;
+      rgba[idx] = r;
+      rgba[idx + 1] = g;
+      rgba[idx + 2] = b;
+      rgba[idx + 3] = Math.round(a * 255);
+    }
+  }
+  return encodeRgbaPng(size, size, rgba);
+}
+
+function cacheIcon(key, png) {
+  if (iconCache.size >= MAX_ICON_CACHE) {
+    const firstKey = iconCache.keys().next().value;
+    if (firstKey !== undefined) iconCache.delete(firstKey);
+  }
   const img = getElectron().nativeImage.createFromBuffer(png, { scaleFactor: 2 });
   iconCache.set(key, img);
   return img;
 }
 
+function getSwatchIcon(colorVal, checked) {
+  const norm = normalizeHex(colorVal);
+  const key = `sw:${norm || 'none'}:${checked ? 1 : 0}`;
+  if (iconCache.has(key)) return iconCache.get(key);
+  const rgb = norm ? hexToRgb(norm) : null;
+  return cacheIcon(key, buildSwatchPng(rgb, Boolean(checked)));
+}
+
+function getColorWheelIcon() {
+  const key = 'wheel';
+  if (iconCache.has(key)) return iconCache.get(key);
+  return cacheIcon(key, buildColorWheelPng());
+}
+
 // --- Storage helpers ---
-function sanitizeColors(raw) {
-  const out = {};
-  if (!raw || typeof raw !== 'object') return out;
-  for (const [k, v] of Object.entries(raw)) {
-    if (typeof k === 'string' && k.length > 0 && typeof v === 'string' && VALID_COLORS.has(v)) {
-      out[k] = v;
-    }
-  }
-  return out;
-}
-
-function readColorsSync() {
+function readStateSync() {
   try {
-    if (!fs.existsSync(COLORS_FILE)) return {};
-    const parsed = JSON.parse(fs.readFileSync(COLORS_FILE, 'utf-8'));
-    return sanitizeColors(parsed);
+    if (fs.existsSync(STYLES_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(STYLES_FILE, 'utf-8'));
+      return sanitizeState(parsed);
+    }
+    if (fs.existsSync(LEGACY_COLORS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(LEGACY_COLORS_FILE, 'utf-8'));
+      const migrated = sanitizeState(parsed);
+      try {
+        writeStateSync(migrated, undefined, true);
+      } catch {}
+      return migrated;
+    }
+    return createEmptyState();
   } catch (err) {
-    console.warn('[AgColorMod] Failed to read colors.json:', err?.message || err);
-    return {};
+    console.warn('[AgBetterProjects] Failed to read styles.json:', err?.message || err);
+    return createEmptyState();
   }
 }
 
-function broadcastColors(colors, excludeSenderId) {
+function broadcastState(state, excludeSenderId) {
+  const legacyMap = toLegacyChatColorsMap(state);
   for (const wc of Array.from(trackedContents)) {
     if (!wc || wc.isDestroyed?.()) {
       trackedContents.delete(wc);
@@ -431,32 +693,89 @@ function broadcastColors(colors, excludeSenderId) {
     }
     if (excludeSenderId !== undefined && wc.id === excludeSenderId) continue;
     try {
-      wc.send('ag-color-mod:changed', colors);
+      wc.send('ag-color-mod:state-changed', state);
+      wc.send('ag-color-mod:changed', legacyMap);
     } catch {}
   }
 }
 
-function writeColorsSync(colors, excludeSenderId) {
-  const safe = sanitizeColors(colors);
+function writeStateSync(state, excludeSenderId, silent) {
+  const safe = sanitizeState(state);
   if (!fs.existsSync(MOD_DIR)) {
     fs.mkdirSync(MOD_DIR, { recursive: true });
   }
-  const tmpPath = `${COLORS_FILE}.tmp`;
+  const tmpPath = `${STYLES_FILE}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(safe, null, 2) + '\n', 'utf-8');
-  fs.renameSync(tmpPath, COLORS_FILE);
-  broadcastColors(safe, excludeSenderId);
+  fs.renameSync(tmpPath, STYLES_FILE);
+  if (!silent) {
+    broadcastState(safe, excludeSenderId);
+  }
   return safe;
 }
 
-function setColorForCascade(cascadeId, colorId) {
-  if (!cascadeId) return;
-  const colors = readColorsSync();
-  if (!colorId || colorId === 'none' || colors[cascadeId] === colorId) {
-    delete colors[cascadeId];
-  } else if (VALID_COLORS.has(colorId)) {
-    colors[cascadeId] = colorId;
+function pushRecent(arr, val, limit) {
+  if (!val) return arr;
+  const filtered = arr.filter((x) => x !== val);
+  filtered.unshift(val);
+  return filtered.slice(0, limit);
+}
+
+function updateTargetStyle(kind, id, patch, label) {
+  if (!id) return;
+  const bucket = kind === 'project' ? 'projects' : 'chats';
+  const state = readStateSync();
+  const prev = state[bucket][id] ? { ...state[bucket][id] } : {};
+
+  if (Object.prototype.hasOwnProperty.call(patch, 'color')) {
+    const hex = normalizeHex(patch.color);
+    if (!hex || patch.color === 'none' || (patch.toggle && prev.color === hex)) {
+      delete prev.color;
+    } else {
+      prev.color = hex;
+      state.recentColors = pushRecent(state.recentColors, hex, 12);
+    }
   }
-  writeColorsSync(colors, undefined);
+
+  if (Object.prototype.hasOwnProperty.call(patch, 'fill')) {
+    const fm = sanitizeFillMode(patch.fill);
+    if (!fm || fm === 'medium') delete prev.fill;
+    else prev.fill = fm;
+  }
+
+  if (Object.prototype.hasOwnProperty.call(patch, 'icon')) {
+    const ic = sanitizeIconId(patch.icon);
+    if (!ic || patch.icon === 'none') {
+      delete prev.icon;
+    } else {
+      prev.icon = ic;
+      state.recentIcons = pushRecent(state.recentIcons, ic, 16);
+    }
+  }
+
+  if (kind === 'project' && typeof label === 'string' && label.trim()) {
+    prev.label = label.trim().slice(0, 140);
+  }
+
+  if (!prev.color && !prev.icon) {
+    delete state[bucket][id];
+  } else {
+    state[bucket][id] = prev;
+  }
+
+  writeStateSync(state, undefined, false);
+}
+
+function readCatalogSync() {
+  if (cachedCatalog) return cachedCatalog;
+  try {
+    if (fs.existsSync(CATALOG_FILE)) {
+      cachedCatalog = JSON.parse(fs.readFileSync(CATALOG_FILE, 'utf-8'));
+      return cachedCatalog;
+    }
+  } catch (err) {
+    console.warn('[AgBetterProjects] Failed to read icons_catalog.json:', err?.message || err);
+  }
+  return { version: 1, total: 0, categories: [], icons: [] };
 }
 
 function ensureIpc() {
@@ -464,98 +783,260 @@ function ensureIpc() {
   ipcRegistered = true;
   const { ipcMain } = getElectron();
 
-  ipcMain.handle('ag-color-mod:load', async () => readColorsSync());
+  ipcMain.handle('ag-color-mod:load-state', async () => readStateSync());
 
-  ipcMain.handle('ag-color-mod:save', async (event, colors) => {
+  ipcMain.handle('ag-color-mod:save-state', async (event, nextState) => {
     try {
-      writeColorsSync(colors, event?.sender?.id);
+      writeStateSync(nextState, event?.sender?.id, false);
       return true;
     } catch (err) {
-      console.warn('[AgColorMod] Failed to save colors.json:', err?.message || err);
+      console.warn('[AgBetterProjects] Failed to save styles.json:', err?.message || err);
       return false;
     }
   });
 
-  ipcMain.on('ag-color-mod:set-ctx-target', (event, cascadeId) => {
+  ipcMain.handle('ag-color-mod:get-catalog', async () => readCatalogSync());
+
+  // Legacy V1 handlers
+  ipcMain.handle('ag-color-mod:load', async () => toLegacyChatColorsMap(readStateSync()));
+  ipcMain.handle('ag-color-mod:save', async (event, legacyMap) => {
+    try {
+      const state = readStateSync();
+      const nextChats = {};
+      if (legacyMap && typeof legacyMap === 'object') {
+        for (const [k, v] of Object.entries(legacyMap)) {
+          const hex = normalizeHex(v);
+          if (hex) {
+            nextChats[k] = { ...(state.chats[k] || {}), color: hex };
+          }
+        }
+      }
+      // Preserve icon-only chat entries
+      for (const [k, entry] of Object.entries(state.chats)) {
+        if (!nextChats[k] && entry.icon) {
+          nextChats[k] = { icon: entry.icon };
+        }
+      }
+      state.chats = nextChats;
+      writeStateSync(state, event?.sender?.id, false);
+      return true;
+    } catch (err) {
+      console.warn('[AgBetterProjects] Legacy save failed:', err?.message || err);
+      return false;
+    }
+  });
+
+  ipcMain.on('ag-color-mod:set-ctx-target', (event, rawTarget) => {
     const sid = event?.sender?.id;
     if (sid === undefined) return;
-    if (typeof cascadeId === 'string' && cascadeId.length > 0) {
-      ctxTargetBySender.set(sid, { cascadeId, ts: Date.now() });
+    if (typeof rawTarget === 'string' && rawTarget.length > 0) {
+      ctxTargetBySender.set(sid, { kind: 'chat', id: rawTarget, label: '', x: 0, y: 0, ts: Date.now() });
+    } else if (rawTarget && typeof rawTarget === 'object' && typeof rawTarget.id === 'string' && rawTarget.id) {
+      ctxTargetBySender.set(sid, {
+        kind: rawTarget.kind === 'project' ? 'project' : 'chat',
+        id: rawTarget.id,
+        label: typeof rawTarget.label === 'string' ? rawTarget.label : '',
+        x: Number(rawTarget.x) || 0,
+        y: Number(rawTarget.y) || 0,
+        ts: Date.now(),
+      });
     } else {
       ctxTargetBySender.delete(sid);
     }
   });
 }
 
-function isConversationContextMenu(items) {
-  if (!Array.isArray(items) || items.length === 0) return false;
-  let hits = 0;
+function classifyContextMenu(items, targetKind) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  let chatHits = 0;
+  let projHits = 0;
   for (const it of items) {
-    if (it && typeof it.label === 'string' && CONVERSATION_MENU_LABELS.has(it.label)) {
-      hits++;
-    }
+    if (!it || typeof it.label !== 'string') continue;
+    if (CONVERSATION_MENU_LABELS.has(it.label)) chatHits++;
+    if (PROJECT_MENU_LABELS.has(it.label) || it.label.startsWith('Reveal in ')) projHits++;
   }
-  return hits >= 2;
+  if (targetKind === 'project' && projHits >= 1) return 'project';
+  if (targetKind === 'chat' && chatHits >= 2) return 'chat';
+  if (projHits >= 2) return 'project';
+  if (chatHits >= 2) return 'chat';
+  return null;
+}
+
+function openPickerOnSender(sender, payload) {
+  try {
+    if (sender && !sender.isDestroyed?.()) {
+      sender.send('ag-color-mod:open-picker', payload);
+    }
+  } catch (err) {
+    console.warn('[AgBetterProjects] Failed to open picker:', err?.message || err);
+  }
+}
+
+function getColorDisplayName(hex, t) {
+  if (!hex) return null;
+  const preset = QUICK_PRESETS.find((p) => p.hex === hex);
+  if (preset && t.colors[preset.id]) return t.colors[preset.id];
+  return hex.toUpperCase();
 }
 
 function augmentContextMenu(sender, items, template, onDone) {
   try {
-    if (!sender || !Array.isArray(template) || !isConversationContextMenu(items)) return;
+    if (!sender || !Array.isArray(template)) return;
     const rec = ctxTargetBySender.get(sender.id);
-    if (!rec || !rec.cascadeId || Date.now() - rec.ts > 4000) return;
+    if (!rec || !rec.id || Date.now() - rec.ts > 4500) return;
 
-    const cascadeId = rec.cascadeId;
-    const colors = readColorsSync();
-    const activeColor = colors[cascadeId] || null;
+    const menuKind = classifyContextMenu(items, rec.kind);
+    if (!menuKind || menuKind !== rec.kind) return;
+
+    const state = readStateSync();
+    const bucket = menuKind === 'project' ? state.projects : state.chats;
+    const entry = bucket[rec.id] || {};
+    const activeColor = entry.color || null;
+    const activeIcon = entry.icon || null;
     const t = getStrings();
-    const activeLabel = activeColor ? t.colors[activeColor] : null;
+    const activeColorName = getColorDisplayName(activeColor, t);
 
-    const submenu = PALETTE.map((item) => {
-      const isActive = item.id === activeColor;
-      const label = t.colors[item.id] || item.id;
-      return {
+    const openPicker = (tab) => {
+      openPickerOnSender(sender, {
+        kind: menuKind,
+        id: rec.id,
+        label: rec.label || entry.label || '',
+        tab,
+        x: rec.x || 0,
+        y: rec.y || 0,
+      });
+      onDone?.();
+    };
+
+    // Build Color submenu
+    const colorSubmenu = [
+      {
+        label: t.chooseFromPalette,
+        icon: getColorWheelIcon(),
+        click: () => openPicker('color'),
+      },
+      { type: 'separator' },
+    ];
+
+    const presetHexSet = new Set(QUICK_PRESETS.map((p) => p.hex));
+    const customRecents = (state.recentColors || []).filter((hex) => !presetHexSet.has(hex)).slice(0, 6);
+    if (customRecents.length > 0) {
+      colorSubmenu.push({ label: t.recentHeader, enabled: false });
+      for (const hex of customRecents) {
+        const isActive = hex === activeColor;
+        colorSubmenu.push({
+          label: isActive ? `${hex.toUpperCase()}  ✓` : hex.toUpperCase(),
+          icon: getSwatchIcon(hex, isActive),
+          click: () => {
+            updateTargetStyle(menuKind, rec.id, { color: hex, toggle: true }, rec.label);
+            onDone?.();
+          },
+        });
+      }
+      colorSubmenu.push({ type: 'separator' });
+    }
+
+    for (const preset of QUICK_PRESETS) {
+      const isActive = preset.hex === activeColor;
+      const label = t.colors[preset.id] || preset.id;
+      colorSubmenu.push({
         label: isActive ? `${label}  ✓` : label,
-        icon: getSwatchIcon(item.id, isActive),
+        icon: getSwatchIcon(preset.hex, isActive),
         click: () => {
-          setColorForCascade(cascadeId, item.id);
+          updateTargetStyle(menuKind, rec.id, { color: preset.hex, toggle: true }, rec.label);
           onDone?.();
         },
-      };
-    });
+      });
+    }
 
-    submenu.push({ type: 'separator' });
-    submenu.push({
+    colorSubmenu.push({ type: 'separator' });
+    colorSubmenu.push({
       label: t.none,
       icon: getSwatchIcon(null, false),
       enabled: Boolean(activeColor),
       click: () => {
-        setColorForCascade(cascadeId, 'none');
+        updateTargetStyle(menuKind, rec.id, { color: 'none' }, rec.label);
         onDone?.();
       },
     });
 
+    const colorTitle = menuKind === 'project' ? t.projectColor : t.chatColor;
     const colorSubmenuItem = {
-      label: activeLabel ? `${t.menuTitle} (${activeLabel})` : t.menuTitle,
-      icon: activeColor ? getSwatchIcon(activeColor, false) : undefined,
+      label: activeColorName ? `${colorTitle} (${activeColorName})` : colorTitle,
+      icon: activeColor ? getSwatchIcon(activeColor, false) : getColorWheelIcon(),
       type: 'submenu',
-      submenu,
+      submenu: colorSubmenu,
     };
 
-    // Place cleanly right after Split/Copy submenu group (before Archive/Delete separator)
-    let insertIdx = template.length;
-    const splitIdx = template.findIndex((t) => t && (t.label === 'Split' || t.label === 'Copy'));
-    if (splitIdx !== -1) {
-      let idx = splitIdx;
-      while (idx + 1 < template.length && template[idx + 1]?.type !== 'separator') {
-        idx++;
+    const iconTitle = menuKind === 'project' ? t.projectIcon : t.chatIcon;
+    const iconItem = activeIcon
+      ? {
+          label: `${iconTitle} ✓`,
+          type: 'submenu',
+          submenu: [
+            {
+              label: t.chooseIcon,
+              click: () => openPicker('icon'),
+            },
+            { type: 'separator' },
+            {
+              label: t.resetIcon,
+              click: () => {
+                updateTargetStyle(menuKind, rec.id, { icon: 'none' }, rec.label);
+                onDone?.();
+              },
+            },
+          ],
+        }
+      : {
+          label: `${iconTitle}…`,
+          click: () => openPicker('icon'),
+        };
+
+    const customizeItem = {
+      label: menuKind === 'project' ? t.customizeProject : t.customizeChat,
+      icon: activeColor ? getSwatchIcon(activeColor, false) : getColorWheelIcon(),
+      click: () => openPicker('color'),
+    };
+
+    const injectedItems = [customizeItem, colorSubmenuItem, iconItem];
+    if (activeColor && activeIcon) {
+      injectedItems.push({
+        label: t.resetAll,
+        click: () => {
+          updateTargetStyle(menuKind, rec.id, { color: 'none', icon: 'none' }, rec.label);
+          onDone?.();
+        },
+      });
+    }
+
+    if (menuKind === 'chat') {
+      const splitIdx = template.findIndex((it) => it && (it.label === 'Split' || it.label === 'Copy'));
+      if (splitIdx !== -1) {
+        let idx = splitIdx;
+        while (idx + 1 < template.length && template[idx + 1]?.type !== 'separator') {
+          idx++;
+        }
+        template.splice(idx + 1, 0, { type: 'separator' }, ...injectedItems);
+      } else {
+        template.push({ type: 'separator' }, ...injectedItems);
       }
-      insertIdx = idx + 1;
-      template.splice(insertIdx, 0, colorSubmenuItem);
     } else {
-      template.push({ type: 'separator' }, colorSubmenuItem);
+      // Project context menu: place right before Archive / Delete
+      const dangerIdx = template.findIndex(
+        (it) =>
+          it &&
+          typeof it.label === 'string' &&
+          (it.label.startsWith('Archive') || it.label.startsWith('Delete'))
+      );
+      if (dangerIdx > 0) {
+        template.splice(dangerIdx, 0, { type: 'separator' }, ...injectedItems, { type: 'separator' });
+      } else {
+        template.push({ type: 'separator' }, ...injectedItems);
+      }
     }
   } catch (err) {
-    console.warn('[AgColorMod] augmentContextMenu error:', err?.message || err);
+    console.warn('[AgBetterProjects] augmentContextMenu error:', err?.message || err);
   }
 }
 
@@ -588,13 +1069,17 @@ function attach(win, hubContents, injectedElectron) {
         if (fs.existsSync(jsPath)) {
           const js = fs.readFileSync(jsPath, 'utf-8');
           await hubContents.executeJavaScript(js, true).catch((err) => {
-            console.warn('[AgColorMod] executeJavaScript failed:', err?.message || err);
+            console.warn('[AgBetterProjects] executeJavaScript failed:', err?.message || err);
           });
         }
-        const count = Object.keys(readColorsSync()).length;
-        console.log(`[AgColorMod] Injected into Hub window (wc=${hubContents.id}, colors=${count})`);
+        const st = readStateSync();
+        const chatCount = Object.keys(st.chats).length;
+        const projCount = Object.keys(st.projects).length;
+        console.log(
+          `[AgBetterProjects] Injected into Hub window (wc=${hubContents.id}, chats=${chatCount}, projects=${projCount})`
+        );
       } catch (err) {
-        console.warn('[AgColorMod] inject error:', err?.message || err);
+        console.warn('[AgBetterProjects] inject error:', err?.message || err);
       }
     };
 
@@ -607,7 +1092,7 @@ function attach(win, hubContents, injectedElectron) {
       } catch {}
     });
   } catch (err) {
-    console.warn('[AgColorMod] attach error:', err?.message || err);
+    console.warn('[AgBetterProjects] attach error:', err?.message || err);
   }
 }
 
@@ -615,6 +1100,11 @@ const api = {
   attach,
   augmentContextMenu,
   buildSwatchPng,
+  buildColorWheelPng,
+  normalizeHex,
+  sanitizeState,
+  readStateSync,
+  readCatalogSync,
 };
 
 global.__agColorMod = api;

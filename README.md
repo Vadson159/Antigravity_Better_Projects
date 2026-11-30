@@ -75,7 +75,7 @@ powershell -ExecutionPolicy Bypass -File .\unpatch.ps1 -ForceClose
 
 <p align="center">
   If you enjoy using <strong>Antigravity Better Projects</strong>, consider supporting the project:<br /><br />
-  <a href="https://buymeacoffee.com/vadson">
-    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" width="217" />
-  </a>
+  <a href="https://ko-fi.com/vadson"><img src="https://storage.ko-fi.com/cdn/brandasset/v2/support_me_on_kofi_blue.png" alt="Support me on Ko-fi" height="54" /></a>
+  &nbsp;&nbsp;
+  <a href="https://buymeacoffee.com/vadson"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="54" /></a>
 </p>

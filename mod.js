@@ -1461,15 +1461,19 @@
     searchWrap.appendChild(searchClear);
     iconPane.appendChild(searchWrap);
 
-    // Category filter bar
+    // Two-column layout: vertical category sidebar + icon grid
+    const iconSplit = document.createElement('div');
+    iconSplit.className = 'ag-bp-icon-split';
+
     const catBar = document.createElement('div');
     catBar.className = 'ag-bp-cat-bar';
-    iconPane.appendChild(catBar);
 
-    // Icon Grid
     const iconGrid = document.createElement('div');
     iconGrid.className = 'ag-bp-icon-grid';
-    iconPane.appendChild(iconGrid);
+
+    iconSplit.appendChild(catBar);
+    iconSplit.appendChild(iconGrid);
+    iconPane.appendChild(iconSplit);
 
     // Icon Footer
     const iconFooter = document.createElement('div');
@@ -1697,6 +1701,7 @@
     }
 
     function renderCategoryBar(matchingAllCount, recentCount, catCounts) {
+      const prevScrollTop = catBar.scrollTop;
       catBar.textContent = '';
 
       const pills = [{ id: 'all', label: STRINGS.allCategory, count: matchingAllCount }];
@@ -1715,8 +1720,11 @@
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'ag-bp-cat-pill';
+        btn.title = `${p.label} (${p.count})`;
         btn.setAttribute('data-active', selectedCategory === p.id ? 'true' : 'false');
+        if (p.count === 0) btn.setAttribute('data-empty', 'true');
         const txt = document.createElement('span');
+        txt.className = 'ag-bp-cat-label';
         txt.textContent = p.label;
         const cnt = document.createElement('span');
         cnt.className = 'ag-bp-cat-count';
@@ -1729,6 +1737,8 @@
         });
         catBar.appendChild(btn);
       }
+
+      catBar.scrollTop = prevScrollTop;
     }
 
     function renderIconGrid() {
@@ -1834,18 +1844,41 @@
       }
     }
 
+    function clampPanelToViewport() {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const w = panel.offsetWidth || (currentTab === 'icon' ? 504 : 368);
+      const h = panel.offsetHeight || 472;
+      let curLeft = parseFloat(panel.style.left);
+      let curTop = parseFloat(panel.style.top);
+      if (Number.isNaN(curLeft)) curLeft = Math.round((vw - w) / 2);
+      if (Number.isNaN(curTop)) curTop = Math.round((vh - h) / 2);
+      if (curLeft + w > vw - 12) curLeft = Math.max(12, vw - w - 12);
+      if (curTop + h > vh - 12) curTop = Math.max(12, vh - h - 12);
+      if (curLeft < 12) curLeft = 12;
+      if (curTop < 12) curTop = 12;
+      panel.style.left = `${Math.round(curLeft)}px`;
+      panel.style.top = `${Math.round(curTop)}px`;
+    }
+
     function setTab(nextTab) {
       currentTab = nextTab === 'icon' ? 'icon' : 'color';
+      panel.dataset.tab = currentTab;
       colorTabBtn.setAttribute('data-active', currentTab === 'color' ? 'true' : 'false');
       iconTabBtn.setAttribute('data-active', currentTab === 'icon' ? 'true' : 'false');
       colorPane.hidden = currentTab !== 'color';
       iconPane.hidden = currentTab !== 'icon';
       if (currentTab === 'icon') {
         renderIconGrid();
-        requestAnimationFrame(() => searchInput.focus());
+        clampPanelToViewport();
+        requestAnimationFrame(() => {
+          clampPanelToViewport();
+          searchInput.focus();
+        });
       } else {
         syncColorWidgetsFromHsv(false, false, false);
         renderColorSwatches();
+        clampPanelToViewport();
       }
     }
 
@@ -1881,10 +1914,11 @@
     header.addEventListener('pointercancel', endDrag);
 
     // Mount & position near cursor/row
+    panel.dataset.tab = currentTab;
     backdrop.appendChild(panel);
     document.body.appendChild(backdrop);
 
-    const panelW = 368;
+    const panelW = currentTab === 'icon' ? 504 : 368;
     const panelH = 472;
     const vw = window.innerWidth;
     const vh = window.innerHeight;

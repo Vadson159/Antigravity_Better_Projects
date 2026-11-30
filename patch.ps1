@@ -1,8 +1,8 @@
 ﻿param(
     [switch]$ForceClose,
     [switch]$NoRelaunch,
-    [string]$AsarPath = "$env:LOCALAPPDATA\Programs\antigravity\resources\app.asar",
-    [string]$ExePath = "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe"
+    [string]$AsarPath = "$env:LOCALAPPDATA\Programs\Antigravity\resources\app.asar",
+    [string]$ExePath = "$env:LOCALAPPDATA\Programs\Antigravity\Antigravity.exe"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,14 +14,14 @@ function Stop-AntigravityIfRunning {
     if (-not $procs) { return $false }
 
     if (-not $ForceClose) {
-        $ans = Read-Host "Antigravity сейчас запущена. Закрыть её, применить мод и запустить снова? [Y/n]"
-        if ($ans -match '^[nNнН]') {
-            Write-Host "Отменено. Закрой Antigravity вручную и запусти patch.ps1 снова." -ForegroundColor Yellow
+        $ans = Read-Host "Antigravity is currently running. Close it, apply the mod, and relaunch? [Y/n]"
+        if ($ans -match '^[nN]') {
+            Write-Host "Cancelled. Close Antigravity manually and run patch.ps1 again." -ForegroundColor Yellow
             exit 0
         }
     }
 
-    Write-Host "Закрываю Antigravity..." -ForegroundColor Cyan
+    Write-Host "Closing Antigravity..." -ForegroundColor Cyan
     $procs | Stop-Process -Force -ErrorAction SilentlyContinue
 
     for ($i = 0; $i -lt 30; $i++) {
@@ -33,20 +33,20 @@ function Stop-AntigravityIfRunning {
 }
 
 if (-not (Test-Path $AsarPath)) {
-    throw "Файл app.asar не найден: $AsarPath"
+    throw "app.asar not found: $AsarPath"
 }
 
 $wasRunning = Stop-AntigravityIfRunning
 
-Write-Host "Применяю AntigravityColorMod..." -ForegroundColor Cyan
+Write-Host "Installing Antigravity Better Projects..." -ForegroundColor Cyan
 & python $PatcherPy --action patch --asar $AsarPath --mod-dir $ModDir
 if ($LASTEXITCODE -ne 0) {
-    throw "Патчер завершился с кодом $LASTEXITCODE"
+    throw "Patcher exited with code $LASTEXITCODE"
 }
 
-Write-Host "Готово! Мод установлен." -ForegroundColor Green
+Write-Host "Done! Antigravity Better Projects has been installed." -ForegroundColor Green
 
 if ((-not $NoRelaunch) -and ($wasRunning -or (Test-Path $ExePath))) {
-    Write-Host "Запускаю Antigravity..." -ForegroundColor Cyan
+    Write-Host "Launching Antigravity..." -ForegroundColor Cyan
     Start-Process -FilePath $ExePath
 }

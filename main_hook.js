@@ -50,17 +50,11 @@ const HEX3_RE = /^#([0-9a-f]{3})$/i;
 
 const I18N = {
   en: {
-    customizeChat: 'Customize Chat…',
-    customizeProject: 'Customize Folder…',
-    chatColor: 'Chat Color',
-    projectColor: 'Folder Color',
-    chatIcon: 'Chat Icon',
-    projectIcon: 'Folder Icon',
-    chooseFromPalette: 'Choose Color from Palette…',
-    chooseIcon: 'Choose Icon…',
+    appearance: 'Appearance',
+    palette: 'Palette…',
+    icon: 'Icon…',
+    iconActive: 'Icon…  ✓',
     resetIcon: 'Reset Icon',
-    resetAll: 'Reset Color & Icon',
-    recentHeader: 'Recent Colors',
     none: 'No Color',
     colors: {
       red: 'Red',
@@ -75,17 +69,11 @@ const I18N = {
     },
   },
   ru: {
-    customizeChat: 'Настроить цвет и иконку…',
-    customizeProject: 'Настроить папку (цвет и иконка)…',
-    chatColor: 'Цвет чата',
-    projectColor: 'Цвет папки',
-    chatIcon: 'Иконка чата',
-    projectIcon: 'Иконка папки',
-    chooseFromPalette: 'Выбрать цвет из палитры…',
-    chooseIcon: 'Выбрать иконку…',
+    appearance: 'Оформление',
+    palette: 'Палитра…',
+    icon: 'Иконка…',
+    iconActive: 'Иконка…  ✓',
     resetIcon: 'Сбросить иконку',
-    resetAll: 'Сбросить цвет и иконку',
-    recentHeader: 'Недавние цвета',
     none: 'Без цвета',
     colors: {
       red: 'Красный',
@@ -100,17 +88,11 @@ const I18N = {
     },
   },
   uk: {
-    customizeChat: 'Налаштувати колір та іконку…',
-    customizeProject: 'Налаштувати теку (колір та іконка)…',
-    chatColor: 'Колір чату',
-    projectColor: 'Колір теки',
-    chatIcon: 'Іконка чату',
-    projectIcon: 'Іконка теки',
-    chooseFromPalette: 'Обрати колір із палітри…',
-    chooseIcon: 'Обрати іконку…',
+    appearance: 'Оформлення',
+    palette: 'Палітра…',
+    icon: 'Іконка…',
+    iconActive: 'Іконка…  ✓',
     resetIcon: 'Скинути іконку',
-    resetAll: 'Скинути колір та іконку',
-    recentHeader: 'Нещодавні кольори',
     none: 'Без кольору',
     colors: {
       red: 'Червоний',
@@ -656,10 +638,59 @@ function getSwatchIcon(colorVal, checked) {
   return cacheIcon(key, buildSwatchPng(rgb, Boolean(checked)));
 }
 
+function buildIconGridPng(rgb) {
+  const size = 28; // 14x14 DIP @ 2x
+  const rgba = Buffer.alloc(size * size * 4);
+  const centers = [
+    [9.25, 9.25],
+    [18.75, 9.25],
+    [9.25, 18.75],
+    [18.75, 18.75],
+  ];
+  const halfCell = 3.6;
+  const radius = 1.4;
+  const boxHalf = halfCell - radius;
+  const baseR = rgb ? rgb[0] : 178;
+  const baseG = rgb ? rgb[1] : 185;
+  const baseB = rgb ? rgb[2] : 198;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const px = x + 0.5;
+      const py = y + 0.5;
+      let minSd = 999;
+      for (let i = 0; i < centers.length; i++) {
+        const qx = Math.abs(px - centers[i][0]) - boxHalf;
+        const qy = Math.abs(py - centers[i][1]) - boxHalf;
+        const outside = Math.hypot(Math.max(qx, 0), Math.max(qy, 0));
+        const inside = Math.min(Math.max(qx, qy), 0);
+        const sd = outside + inside - radius;
+        if (sd < minSd) minSd = sd;
+      }
+      if (minSd > 0.75) continue;
+      const alpha = Math.max(0, Math.min(1, 0.75 - minSd));
+      const idx = (y * size + x) * 4;
+      rgba[idx] = baseR;
+      rgba[idx + 1] = baseG;
+      rgba[idx + 2] = baseB;
+      rgba[idx + 3] = Math.round(alpha * 235);
+    }
+  }
+  return encodeRgbaPng(size, size, rgba);
+}
+
 function getColorWheelIcon() {
   const key = 'wheel';
   if (iconCache.has(key)) return iconCache.get(key);
   return cacheIcon(key, buildColorWheelPng());
+}
+
+function getIconGridIcon(colorVal) {
+  const norm = normalizeHex(colorVal);
+  const key = `grid:${norm || 'default'}`;
+  if (iconCache.has(key)) return iconCache.get(key);
+  const rgb = norm ? hexToRgb(norm) : null;
+  return cacheIcon(key, buildIconGridPng(rgb));
 }
 
 // --- Storage helpers ---
@@ -872,11 +903,16 @@ function openPickerOnSender(sender, payload) {
   }
 }
 
-function getColorDisplayName(hex, t) {
-  if (!hex) return null;
-  const preset = QUICK_PRESETS.find((p) => p.hex === hex);
-  if (preset && t.colors[preset.id]) return t.colors[preset.id];
-  return hex.toUpperCase();
+function insertContextMenuItems(template, idx, items, sepAfter) {
+  const toInsert = [];
+  if (idx > 0 && template[idx - 1]?.type !== 'separator') {
+    toInsert.push({ type: 'separator' });
+  }
+  toInsert.push(...items);
+  if (sepAfter && idx < template.length && template[idx]?.type !== 'separator') {
+    toInsert.push({ type: 'separator' });
+  }
+  template.splice(idx, 0, ...toInsert);
 }
 
 function augmentContextMenu(sender, items, template, onDone) {
@@ -894,7 +930,6 @@ function augmentContextMenu(sender, items, template, onDone) {
     const activeColor = entry.color || null;
     const activeIcon = entry.icon || null;
     const t = getStrings();
-    const activeColorName = getColorDisplayName(activeColor, t);
 
     const openPicker = (tab) => {
       openPickerOnSender(sender, {
@@ -908,38 +943,25 @@ function augmentContextMenu(sender, items, template, onDone) {
       onDone?.();
     };
 
-    // Build Color submenu
-    const colorSubmenu = [
+    // Single concise "Appearance" submenu: Palette + Icon + quick presets + conditional reset
+    const submenu = [
       {
-        label: t.chooseFromPalette,
+        label: t.palette,
         icon: getColorWheelIcon(),
         click: () => openPicker('color'),
+      },
+      {
+        label: activeIcon ? t.iconActive : t.icon,
+        icon: getIconGridIcon(activeIcon ? activeColor || '#68a6f5' : null),
+        click: () => openPicker('icon'),
       },
       { type: 'separator' },
     ];
 
-    const presetHexSet = new Set(QUICK_PRESETS.map((p) => p.hex));
-    const customRecents = (state.recentColors || []).filter((hex) => !presetHexSet.has(hex)).slice(0, 6);
-    if (customRecents.length > 0) {
-      colorSubmenu.push({ label: t.recentHeader, enabled: false });
-      for (const hex of customRecents) {
-        const isActive = hex === activeColor;
-        colorSubmenu.push({
-          label: isActive ? `${hex.toUpperCase()}  ✓` : hex.toUpperCase(),
-          icon: getSwatchIcon(hex, isActive),
-          click: () => {
-            updateTargetStyle(menuKind, rec.id, { color: hex, toggle: true }, rec.label);
-            onDone?.();
-          },
-        });
-      }
-      colorSubmenu.push({ type: 'separator' });
-    }
-
     for (const preset of QUICK_PRESETS) {
       const isActive = preset.hex === activeColor;
       const label = t.colors[preset.id] || preset.id;
-      colorSubmenu.push({
+      submenu.push({
         label: isActive ? `${label}  ✓` : label,
         icon: getSwatchIcon(preset.hex, isActive),
         click: () => {
@@ -949,66 +971,35 @@ function augmentContextMenu(sender, items, template, onDone) {
       });
     }
 
-    colorSubmenu.push({ type: 'separator' });
-    colorSubmenu.push({
-      label: t.none,
-      icon: getSwatchIcon(null, false),
-      enabled: Boolean(activeColor),
-      click: () => {
-        updateTargetStyle(menuKind, rec.id, { color: 'none' }, rec.label);
-        onDone?.();
-      },
-    });
+    if (activeColor || activeIcon) {
+      submenu.push({ type: 'separator' });
+      if (activeColor) {
+        submenu.push({
+          label: t.none,
+          icon: getSwatchIcon(null, false),
+          click: () => {
+            updateTargetStyle(menuKind, rec.id, { color: 'none' }, rec.label);
+            onDone?.();
+          },
+        });
+      }
+      if (activeIcon) {
+        submenu.push({
+          label: t.resetIcon,
+          click: () => {
+            updateTargetStyle(menuKind, rec.id, { icon: 'none' }, rec.label);
+            onDone?.();
+          },
+        });
+      }
+    }
 
-    const colorTitle = menuKind === 'project' ? t.projectColor : t.chatColor;
-    const colorSubmenuItem = {
-      label: activeColorName ? `${colorTitle} (${activeColorName})` : colorTitle,
+    const appearanceItem = {
+      label: t.appearance,
       icon: activeColor ? getSwatchIcon(activeColor, false) : getColorWheelIcon(),
       type: 'submenu',
-      submenu: colorSubmenu,
+      submenu,
     };
-
-    const iconTitle = menuKind === 'project' ? t.projectIcon : t.chatIcon;
-    const iconItem = activeIcon
-      ? {
-          label: `${iconTitle} ✓`,
-          type: 'submenu',
-          submenu: [
-            {
-              label: t.chooseIcon,
-              click: () => openPicker('icon'),
-            },
-            { type: 'separator' },
-            {
-              label: t.resetIcon,
-              click: () => {
-                updateTargetStyle(menuKind, rec.id, { icon: 'none' }, rec.label);
-                onDone?.();
-              },
-            },
-          ],
-        }
-      : {
-          label: `${iconTitle}…`,
-          click: () => openPicker('icon'),
-        };
-
-    const customizeItem = {
-      label: menuKind === 'project' ? t.customizeProject : t.customizeChat,
-      icon: activeColor ? getSwatchIcon(activeColor, false) : getColorWheelIcon(),
-      click: () => openPicker('color'),
-    };
-
-    const injectedItems = [customizeItem, colorSubmenuItem, iconItem];
-    if (activeColor && activeIcon) {
-      injectedItems.push({
-        label: t.resetAll,
-        click: () => {
-          updateTargetStyle(menuKind, rec.id, { color: 'none', icon: 'none' }, rec.label);
-          onDone?.();
-        },
-      });
-    }
 
     if (menuKind === 'chat') {
       const splitIdx = template.findIndex((it) => it && (it.label === 'Split' || it.label === 'Copy'));
@@ -1017,9 +1008,9 @@ function augmentContextMenu(sender, items, template, onDone) {
         while (idx + 1 < template.length && template[idx + 1]?.type !== 'separator') {
           idx++;
         }
-        template.splice(idx + 1, 0, { type: 'separator' }, ...injectedItems);
+        insertContextMenuItems(template, idx + 1, [appearanceItem], true);
       } else {
-        template.push({ type: 'separator' }, ...injectedItems);
+        insertContextMenuItems(template, template.length, [appearanceItem], false);
       }
     } else {
       // Project context menu: place right before Archive / Delete
@@ -1030,9 +1021,9 @@ function augmentContextMenu(sender, items, template, onDone) {
           (it.label.startsWith('Archive') || it.label.startsWith('Delete'))
       );
       if (dangerIdx > 0) {
-        template.splice(dangerIdx, 0, { type: 'separator' }, ...injectedItems, { type: 'separator' });
+        insertContextMenuItems(template, dangerIdx, [appearanceItem], true);
       } else {
-        template.push({ type: 'separator' }, ...injectedItems);
+        insertContextMenuItems(template, template.length, [appearanceItem], false);
       }
     }
   } catch (err) {

@@ -6,6 +6,18 @@
 
 A fork of `antigravity-color-labels` expanded to customize both **project folders** and **conversations** in Antigravity's sidebar.
 
+<p align="center">
+  <img src="docs/preview-palette.png" alt="Antigravity Better Projects — Arbitrary Color Palette &amp; Fill Styles" width="708" />
+  <br />
+  <sub><em>Interactive 2D color palette, HEX input, 4 fill modes (Soft, Classic, Vivid, Icon Only), and customized sidebar projects</em></sub>
+</p>
+
+<p align="center">
+  <img src="docs/preview-icons.png" alt="Antigravity Better Projects — 585 Categorized Searchable Icons" width="848" />
+  <br />
+  <sub><em>585 built-in Antigravity icons across 7 categories with instant EN / RU search</em></sub>
+</p>
+
 ## Features
 
 - **Project Folders & Chats**: Customize colors and icons for both project folders (`Projects`) and individual conversations (with automatic project icon/color sync in `Pinned Conversations` subtitles).
@@ -16,7 +28,7 @@ A fork of `antigravity-color-labels` expanded to customize both **project folder
   - **Folders** (41), **Project Folders** (45), **Languages** (113), **Frameworks & Tools** (99), **Dev & AI** (87), **Chats & Work** (86), and **Media & UI** (114), plus **Recent**.
   - Instant bilingual (English / Russian) keyword search with live per-category counts.
 - **Native Right-Click Menu + `⋮` Dropdown**:
-  - Adds **Customize…**, **Folder/Chat Color ▸** (with palette launcher, recent custom colors, and HiDPI presets), and **Folder/Chat Icon** to both project and conversation menus.
+  - Adds a single concise **Appearance ▸** submenu (with **Palette…**, **Icon…**, quick HiDPI color swatches, and conditional reset actions) to both project and conversation menus.
   - Injects quick swatches, a palette button, and an icon picker button into both project and chat `⋮` dropdowns.
 - **Persistent & Synced Storage**: Saves to `styles.json` (with automatic migration from legacy `colors.json`) and stays synced across windows.
 - **Safe Reversible Patcher + Auto-Repatch**: Zero-dependency Python ASAR patcher (`asar_patch.py`), `node --check` validation, `app.asar.bak` backup, and post-update `repatch_after_update.py`.
@@ -58,3 +70,12 @@ powershell -ExecutionPolicy Bypass -File .\unpatch.ps1 -ForceClose
 ## License
 
 [MIT](LICENSE)
+
+---
+
+<p align="center">
+  If you enjoy using <strong>Antigravity Better Projects</strong>, consider supporting the project:<br /><br />
+  <a href="https://buymeacoffee.com/vadson">
+    <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" width="217" />
+  </a>
+</p>

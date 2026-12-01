@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Post-update auto-repatch watcher for Antigravity Color Labels.
+"""Post-update auto-repatch watcher for Antigravity Better Projects.
 
 Spawned detached by main_hook.js right when Antigravity quits to install an
 update (electron-updater quitAndInstall / autoInstallOnAppQuit).
 
 Waits for the updater (NSIS / Squirrel / AppImage) to write the new unpatched
-app.asar, then automatically re-applies Antigravity Color Labels:
+app.asar, then automatically re-applies Antigravity Better Projects and
+rebuilds icons_catalog.json if language_server was updated:
   - Path A: If Antigravity has not relaunched yet (app.asar is unlocked), patches
     in-place silently before Antigravity boots (or leaves it closed on quit).
   - Path B: If the updater already relaunched the new Antigravity (app.asar is
@@ -121,25 +122,52 @@ def is_installer_running() -> bool:
 
 def is_antigravity_running(exe_name: str = "antigravity.exe") -> bool:
     if sys.platform == "win32":
-        return exe_name.lower() in list_running_image_names_win()
-    try:
-        res = subprocess.run(["pgrep", "-f", "Antigravity"], capture_output=True, timeout=5)
-        return res.returncode == 0
-    except Exception:
-        return False
+        target = Path(exe_name).name or "Antigravity.exe"
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            out = subprocess.check_output(
+                ["tasklist", "/FI", f"IMAGENAME eq {target}", "/FO", "CSV", "/NH"],
+                text=True,
+                errors="ignore",
+                creationflags=flags,
+                timeout=5,
+            )
+            return f'"{target.lower()}"' in out.lower()
+        except Exception:
+            return target.lower() in list_running_image_names_win()
+    proc_names = [Path(exe_name).name] if exe_name else []
+    for cand in ("Antigravity", "antigravity"):
+        if cand not in proc_names:
+            proc_names.append(cand)
+    for name in proc_names:
+        try:
+            res = subprocess.run(["pgrep", "-x", name], capture_output=True, timeout=5)
+            if res.returncode == 0:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def stop_antigravity(exe_name: str = "Antigravity.exe") -> None:
     if sys.platform == "win32":
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        subprocess.run(
-            ["taskkill", "/IM", exe_name, "/F"],
-            capture_output=True,
-            creationflags=flags,
-            timeout=15,
-        )
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.run(
+                ["taskkill", "/IM", exe_name, "/F"],
+                capture_output=True,
+                creationflags=flags,
+                timeout=15,
+            )
+        except Exception:
+            pass
     else:
-        subprocess.run(["pkill", "-x", "Antigravity"], capture_output=True, timeout=10)
+        for name in {Path(exe_name).name, "Antigravity", "antigravity"}:
+            if name:
+                try:
+                    subprocess.run(["pkill", "-x", name], capture_output=True, timeout=10)
+                except Exception:
+                    pass
 
     for _ in range(30):
         if not is_antigravity_running(exe_name):
@@ -148,33 +176,77 @@ def stop_antigravity(exe_name: str = "Antigravity.exe") -> None:
     time.sleep(0.4)
 
 
+def resolve_macos_app_bundle(exe_path: Path) -> Path:
+    for p in (exe_path, *exe_path.parents):
+        if p.suffix == ".app":
+            return p
+    return exe_path
+
+
 def launch_antigravity(exe_path: Path) -> None:
-    if not exe_path.exists():
-        log(f"Executable not found for relaunch: {exe_path}")
+    target = resolve_macos_app_bundle(exe_path) if sys.platform == "darwin" else exe_path
+    if not target.exists():
+        log(f"Executable not found for relaunch: {target}")
         return
     if sys.platform == "win32":
         DETACHED_PROCESS = 0x00000008
         CREATE_NEW_PROCESS_GROUP = 0x00000200
         subprocess.Popen(
-            [str(exe_path)],
+            [str(target)],
             close_fds=True,
             creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
         )
     elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(exe_path)], start_new_session=True)
+        subprocess.Popen(["open", str(target)], start_new_session=True)
     else:
-        subprocess.Popen([str(exe_path)], start_new_session=True)
-    log(f"Relaunched: {exe_path}")
+        subprocess.Popen([str(target)], start_new_session=True)
+    log(f"Relaunched: {target}")
+
+
+def maybe_rebuild_icon_catalog(asar_path: Path, mod_dir: Path) -> bool:
+    """Rebuild icons_catalog.json automatically if language_server binary changed."""
+    try:
+        ls_name = "language_server.exe" if sys.platform == "win32" else "language_server"
+        ls_path = asar_path.parent / "bin" / ls_name
+        if not ls_path.exists():
+            return False
+        wait_for_file_stable(ls_path, checks=2, interval=0.3)
+        tools_dir = mod_dir / "tools"
+        if str(tools_dir) not in sys.path:
+            sys.path.insert(0, str(tools_dir))
+        import build_icon_catalog  # type: ignore
+
+        catalog_path = mod_dir / "icons_catalog.json"
+        for attempt in range(1, 4):
+            try:
+                rebuilt = build_icon_catalog.rebuild_catalog_if_needed(ls_path, catalog_path)
+                if rebuilt:
+                    log(f"Rebuilt icons_catalog.json from updated {ls_path}")
+                return rebuilt
+            except PermissionError:
+                if attempt < 3:
+                    time.sleep(0.5)
+                else:
+                    raise
+        return False
+    except Exception as exc:
+        log(f"Skipped icon catalog rebuild (non-fatal): {exc}")
+        return False
+
+
+def classify_asar_state(asar_path: Path) -> str:
+    """Return 'patched', 'unpatched', or 'invalid' (missing/locked/corrupt)."""
+    if not asar_path.exists():
+        return "invalid"
+    try:
+        u_ok, p_ok, i_ok = asar_patch.check_status(asar_path)
+        return "patched" if (u_ok and p_ok and i_ok) else "unpatched"
+    except Exception:
+        return "invalid"
 
 
 def is_asar_valid_and_unpatched(asar_path: Path) -> bool:
-    if not asar_path.exists():
-        return False
-    try:
-        u_ok, p_ok, i_ok = asar_patch.check_status(asar_path)
-        return not (u_ok and p_ok and i_ok)
-    except Exception:
-        return False
+    return classify_asar_state(asar_path) == "unpatched"
 
 
 def wait_for_file_stable(path: Path, checks: int = 3, interval: float = 0.35) -> bool:
@@ -201,19 +273,133 @@ def wait_for_file_stable(path: Path, checks: int = 3, interval: float = 0.35) ->
     return False
 
 
-def acquire_lock() -> bool:
+def _try_evict_stale_lock(
+    expected_raw: str,
+    expected_stat: tuple[int, int] | None = None,
+) -> None:
+    """Serialize stale LOCK_FILE eviction via an atomic .evict guard file."""
+    evict_lock = LOCK_FILE.with_name(LOCK_FILE.name + ".evict")
+    evict_flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    acquired_evict = False
     try:
-        if LOCK_FILE.exists():
+        try:
+            efd = os.open(str(evict_lock), evict_flags, 0o600)
             try:
-                old_pid = int(LOCK_FILE.read_text(encoding="utf-8").strip())
-                if old_pid != os.getpid() and is_pid_alive(old_pid):
-                    return False
-            except Exception:
+                os.write(efd, str(os.getpid()).encode("ascii"))
+            finally:
+                os.close(efd)
+            acquired_evict = True
+        except FileExistsError:
+            # Another watcher is currently evicting; recover .evict only if stale (>5s old or dead PID)
+            try:
+                st_ev = evict_lock.stat()
+                evict_raw = evict_lock.read_text(encoding="utf-8").strip()
+                evict_dead = False
+                if evict_raw:
+                    try:
+                        evict_dead = not is_pid_alive(int(evict_raw))
+                    except ValueError:
+                        evict_dead = True
+                if evict_dead or (time.time() - st_ev.st_mtime) > 5.0:
+                    evict_lock.unlink(missing_ok=True)
+            except OSError:
                 pass
-        LOCK_FILE.write_text(str(os.getpid()), encoding="utf-8")
+            time.sleep(0.03)
+            return
+        except OSError:
+            return
+
+        try:
+            st_lock = LOCK_FILE.stat()
+            current_raw = LOCK_FILE.read_text(encoding="utf-8").strip()
+        except OSError:
+            return
+
+        if current_raw != expected_raw:
+            return
+        if expected_stat is not None and (st_lock.st_ino, st_lock.st_mtime_ns) != expected_stat:
+            return
+        if current_raw:
+            try:
+                if is_pid_alive(int(current_raw)):
+                    return
+            except ValueError:
+                pass
+        try:
+            LOCK_FILE.unlink(missing_ok=True)
+        except OSError:
+            pass
+    finally:
+        if acquired_evict:
+            try:
+                evict_lock.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def acquire_lock() -> bool:
+    my_pid = os.getpid()
+    pid_bytes = str(my_pid).encode("ascii")
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    empty_waits = 0
+
+    for _ in range(12):
+        try:
+            fd = os.open(str(LOCK_FILE), flags, 0o600)
+        except FileExistsError:
+            try:
+                st = LOCK_FILE.stat()
+                raw = LOCK_FILE.read_text(encoding="utf-8").strip()
+            except FileNotFoundError:
+                continue
+            except PermissionError:
+                time.sleep(0.05)
+                continue
+            except OSError:
+                return False
+
+            observed_stat = (st.st_ino, st.st_mtime_ns)
+
+            if not raw:
+                empty_waits += 1
+                if empty_waits <= 2:
+                    time.sleep(0.05)
+                    continue
+                _try_evict_stale_lock("", observed_stat)
+                continue
+
+            try:
+                old_pid = int(raw)
+            except ValueError:
+                _try_evict_stale_lock(raw, observed_stat)
+                continue
+
+            if old_pid == my_pid:
+                return True
+            if is_pid_alive(old_pid):
+                return False
+            _try_evict_stale_lock(raw, observed_stat)
+            continue
+        except PermissionError:
+            time.sleep(0.05)
+            continue
+        except OSError:
+            return False
+
+        try:
+            try:
+                os.write(fd, pid_bytes)
+            finally:
+                os.close(fd)
+        except OSError:
+            try:
+                LOCK_FILE.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return False
         return True
-    except OSError:
-        return True
+
+    return False
 
 
 def release_lock() -> None:
@@ -233,16 +419,17 @@ def run_watcher(
     timeout_s: float,
     poll_s: float,
 ) -> int:
-    # Truncate log for this run so it never grows unbounded
-    try:
-        LOG_FILE.write_text("", encoding="utf-8")
-    except OSError:
-        pass
-
     if not acquire_lock():
         return 0
 
     try:
+        # Truncate log for this run only after acquiring the lock so duplicate watchers
+        # never wipe an active watcher's log file.
+        try:
+            LOG_FILE.write_text("", encoding="utf-8")
+        except OSError:
+            pass
+
         log(
             f"Watcher started (pid={os.getpid()}, orig_pid={orig_pid}, "
             f"asar={asar_path}, timeout={timeout_s}s)"
@@ -250,28 +437,58 @@ def run_watcher(
         start = time.monotonic()
         orig_exited_at: float | None = None
         detected_unpatched = False
+        last_patched_stat: tuple[int, int] | None = None
+        last_sha_stat: tuple[int, int] | None = None
+        last_sha: str | None = None
 
         while time.monotonic() - start < timeout_s:
-            if is_asar_valid_and_unpatched(asar_path):
-                # Make sure installer finished writing the new app.asar
-                if wait_for_file_stable(asar_path, checks=2, interval=0.35):
-                    if is_asar_valid_and_unpatched(asar_path):
-                        detected_unpatched = True
-                        break
+            cur_stat: tuple[int, int] | None = None
+            try:
+                st = asar_path.stat()
+                cur_stat = (st.st_size, st.st_mtime_ns)
+            except OSError:
+                last_patched_stat = None
+
+            if cur_stat is not None and cur_stat != last_patched_stat:
+                asar_state = classify_asar_state(asar_path)
+                if asar_state == "unpatched":
+                    # Make sure installer finished writing the new app.asar
+                    if wait_for_file_stable(asar_path, checks=2, interval=0.35):
+                        stable_state = classify_asar_state(asar_path)
+                        if stable_state == "unpatched":
+                            detected_unpatched = True
+                            break
+                        if stable_state == "patched":
+                            try:
+                                st2 = asar_path.stat()
+                                cur_stat = (st2.st_size, st2.st_mtime_ns)
+                                last_patched_stat = cur_stat
+                            except OSError:
+                                last_patched_stat = None
+                elif asar_state == "patched":
+                    last_patched_stat = cur_stat
+                # Note: 'invalid' (locked/truncated/mid-write) is NEVER cached so next tick retries
 
             if orig_exited_at is None and orig_pid > 0 and not is_pid_alive(orig_pid):
                 orig_exited_at = time.monotonic()
                 log(f"Original Antigravity pid={orig_pid} exited")
 
             # If original exited >25s ago, no installer is running, and asar is still
-            # patched (same sha), this was probably a normal quit without update.
+            # patched (same sha, or verified patched state if orig_sha is unavailable),
+            # this was probably a normal quit without update.
             if (
                 orig_exited_at is not None
                 and (time.monotonic() - orig_exited_at) > 25.0
                 and not is_installer_running()
             ):
-                cur_sha = sha256_file(asar_path)
-                if cur_sha and (not orig_sha or cur_sha == orig_sha):
+                if orig_sha:
+                    if cur_stat is None or cur_stat != last_sha_stat:
+                        last_sha = sha256_file(asar_path)
+                        last_sha_stat = cur_stat if last_sha else None
+                    if last_sha and last_sha == orig_sha:
+                        log("No update replaced app.asar within 25s after quit; exiting.")
+                        return 0
+                elif cur_stat is not None and last_patched_stat == cur_stat:
                     log("No update replaced app.asar within 25s after quit; exiting.")
                     return 0
 
@@ -291,16 +508,22 @@ def run_watcher(
 
         exe_name = exe_path.name if exe_path.name else "Antigravity.exe"
 
-        # Path A: Try patching immediately if Antigravity isn't holding app.asar open
-        try:
-            asar_patch.do_patch(asar_path, mod_dir)
-            log("Path A succeeded: patched silently in-place before launch.")
-            return 0
-        except PermissionError:
-            log("Path B: app.asar is locked by freshly relaunched Antigravity; restarting to patch...")
-        except Exception as exc:
-            log(f"Patch failed on new version (leaving clean app.asar untouched): {exc}")
-            return 1
+        # Path A: Try patching immediately if Antigravity isn't holding app.asar open.
+        # On macOS/Linux (POSIX), os.replace() unlinks-on-rename without raising PermissionError
+        # even if Antigravity already relaunched on the old unpatched inode, so go directly to Path B.
+        if sys.platform != "win32" and is_antigravity_running(exe_name):
+            log("Path B: Antigravity is already running on POSIX; restarting to patch cleanly...")
+        else:
+            try:
+                asar_patch.do_patch(asar_path, mod_dir)
+                log("Path A succeeded: patched silently in-place before launch.")
+                maybe_rebuild_icon_catalog(asar_path, mod_dir)
+                return 0
+            except PermissionError:
+                log("Path B: app.asar is locked by freshly relaunched Antigravity; restarting to patch...")
+            except Exception as exc:
+                log(f"Patch failed on new version (leaving clean app.asar untouched): {exc}")
+                return 1
 
         # Path B: Newly updated Antigravity already booted unpatched -> stop, patch, relaunch
         time.sleep(1.0)  # Let any post-install init settle
@@ -322,6 +545,7 @@ def run_watcher(
 
         if patched_ok:
             log("Path B succeeded: patched updated app.asar cleanly.")
+            maybe_rebuild_icon_catalog(asar_path, mod_dir)
         else:
             log(f"Path B failed after retries ({last_err}); relaunching clean Antigravity.")
 
@@ -332,7 +556,7 @@ def run_watcher(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Antigravity Color Labels post-update watcher")
+    parser = argparse.ArgumentParser(description="Antigravity Better Projects post-update watcher")
     parser.add_argument("--asar", type=Path, default=asar_patch.find_default_asar())
     parser.add_argument("--exe", type=Path, default=None)
     parser.add_argument("--mod-dir", type=Path, default=MOD_DIR)
@@ -350,6 +574,8 @@ def main() -> int:
             exe = args.asar.parent.parent.parent
         else:
             exe = args.asar.parent.parent / "antigravity"
+            if not exe.is_file() and (args.asar.parent.parent / "Antigravity").is_file():
+                exe = args.asar.parent.parent / "Antigravity"
 
     return run_watcher(
         asar_path=args.asar,

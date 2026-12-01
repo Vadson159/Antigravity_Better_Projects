@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check JS syntax
+        run: |
+          node --check main_hook.js
+          node --check mod.js
+
+      - name: Check Python syntax
+        run: python -m py_compile asar_patch.py repatch_after_update.py launch_antigravity.pyw tools/build_icon_catalog.py
+
+      - name: Check shell scripts syntax
+        if: runner.os != 'Windows'
+        run: |
+          bash -n install.sh
+          bash -n uninstall.sh
+
+      - name: Check PowerShell scripts syntax
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $files = @('patch.ps1', 'unpatch.ps1', 'launch_antigravity.ps1')
+          $failed = $false
+          foreach ($f in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors -and $errors.Count -gt 0) {
+              foreach ($err in $errors) {
+                [Console]::Error.WriteLine("$f`: $($err.Message)")
+              }
+              $failed = $true
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Run Python tests (ASAR patcher + doctor + icon catalog)
+        run: python -m unittest discover -s tests -v
+
+      - name: Run Node tests (main_hook + mod.js renderer runtime)
+        run: node --test tests/test_main_hook.js tests/test_mod.js

@@ -4,7 +4,7 @@
 Extracts:
   - 78 folder SVG icons from symbols-icons/icons/folders/ (served natively at /symbols-icons/...)
   - 236 file/technology SVG icons from symbols-icons/icons/files/ (served natively at /symbols-icons/...)
-  - 271 Material Symbols inline SVG paths from main.js (JSa icon registry)
+  - Material Symbols inline SVG paths from main.js (discovered structurally by icon keys)
 
 Generates icons_catalog.json in the repository root with categories and EN/RU search keywords.
 """
@@ -12,8 +12,10 @@ Generates icons_catalog.json in the repository root with categories and EN/RU se
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
+import mmap
 import os
 import re
 import struct
@@ -52,26 +54,41 @@ def find_language_server() -> Path:
 
 
 def open_embedded_web_zip(ls_path: Path) -> zipfile.ZipFile:
-    data = ls_path.read_bytes()
-    pos = 0
-    while True:
-        eocd = data.find(b"PK\x05\x06", pos)
-        if eocd == -1:
-            break
-        pos = eocd + 1
-        if eocd + 22 > len(data):
-            continue
-        cd_size, cd_off = struct.unpack("<II", data[eocd + 12 : eocd + 20])
-        zip_start = eocd - cd_size - cd_off
-        if zip_start < 0 or zip_start >= eocd:
-            continue
-        try:
-            zf = zipfile.ZipFile(io.BytesIO(data[zip_start : eocd + 22]))
-            names = set(zf.namelist())
-            if "main.js" in names and "symbols-icons/symbol-icon-theme.json" in names:
-                return zf
-        except Exception:
-            continue
+    fsize = ls_path.stat().st_size
+    if fsize < 22:
+        raise RuntimeError(f"Could not locate embedded Hub web bundle ZIP inside {ls_path}")
+
+    with ls_path.open("rb") as f:
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            # Search backwards first: embedded web assets are typically appended near EOF
+            end = fsize
+            while end > 0:
+                eocd = mm.rfind(b"PK\x05\x06", 0, end)
+                if eocd == -1:
+                    break
+                end = eocd
+                if eocd + 22 > fsize:
+                    continue
+                cd_size, cd_off, comment_len = struct.unpack("<IIH", mm[eocd + 12 : eocd + 22])
+                zip_start = eocd - cd_size - cd_off
+                zip_end = eocd + 22 + comment_len
+                if zip_start < 0 or zip_start >= eocd or zip_end > fsize:
+                    continue
+                # Fast signature pre-check before copying bytes (avoids giant junk copies on false EOCD hits)
+                if mm[zip_start : zip_start + 4] != b"PK\x03\x04":
+                    continue
+                cd_pos = zip_start + cd_off
+                if cd_pos + 4 > eocd or mm[cd_pos : cd_pos + 4] != b"PK\x01\x02":
+                    continue
+                try:
+                    zip_bytes = mm[zip_start:zip_end]
+                    zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
+                    names = set(zf.namelist())
+                    if "main.js" in names and "symbols-icons/symbol-icon-theme.json" in names:
+                        return zf
+                    zf.close()
+                except Exception:
+                    continue
     raise RuntimeError(f"Could not locate embedded Hub web bundle ZIP inside {ls_path}")
 
 
@@ -364,30 +381,40 @@ FOLDER_MATERIAL_NAMES = {
 }
 
 
+_ACRONYMS = {
+    "ts": "TS", "js": "JS", "tsx": "TSX", "jsx": "JSX", "css": "CSS",
+    "html": "HTML", "xml": "XML", "yaml": "YAML", "svg": "SVG", "pdf": "PDF",
+    "csv": "CSV", "xls": "XLS", "php": "PHP", "sql": "SQL", "ios": "iOS",
+    "api": "API", "sdk": "SDK", "cli": "CLI", "ui": "UI", "ai": "AI",
+    "ml": "ML", "mdx": "MDX", "dts": "d.ts", "npm": "npm", "pnpm": "pnpm",
+    "swc": "SWC", "sbt": "SBT", "sml": "SML", "tcl": "TCL", "vhdl": "VHDL",
+    "gif": "GIF", "exe": "EXE", "http": "HTTP", "i18n": "i18n", "cuda": "CUDA",
+    "abap": "ABAP", "sas": "SAS", "tex": "TeX", "r": "R", "c": "C", "h": "H",
+    "v": "V", "go": "Go", "cplus": "C++", "csharp": "C#", "fsharp": "F#",
+}
+_SLUG_SPLIT_RE = re.compile(r"[-_]+")
+_ICON_SUFFIX_RE = re.compile(r"Icon$")
+_PASCAL_SPLIT_RE = re.compile(
+    r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])"
+)
+_TAG_SPLIT_RE = re.compile(r"[\s_\-]+")
+_DEV_AI_MATERIAL_RE = re.compile("|".join(re.escape(p) for p in DEV_AI_MATERIAL_PATTERNS))
+_WORK_CHAT_MATERIAL_RE = re.compile("|".join(re.escape(p) for p in WORK_CHAT_MATERIAL_PATTERNS))
+_ANCHOR_NEEDLES = ("FolderIcon", "RocketLaunchIcon", "SettingsIcon", "SearchIcon")
+_ANCHOR_SUFFIX_RE = re.compile(r'["\']?\s*:\s*[A-Za-z0-9_$]+(?![A-Za-z0-9_$])')
+
+
 def humanize_slug(slug: str) -> str:
-    parts = [p for p in re.split(r"[-_]+", slug) if p]
-    out = []
-    acronyms = {
-        "ts": "TS", "js": "JS", "tsx": "TSX", "jsx": "JSX", "css": "CSS",
-        "html": "HTML", "xml": "XML", "yaml": "YAML", "svg": "SVG", "pdf": "PDF",
-        "csv": "CSV", "xls": "XLS", "php": "PHP", "sql": "SQL", "ios": "iOS",
-        "api": "API", "sdk": "SDK", "cli": "CLI", "ui": "UI", "ai": "AI",
-        "ml": "ML", "mdx": "MDX", "dts": "d.ts", "npm": "npm", "pnpm": "pnpm",
-        "swc": "SWC", "sbt": "SBT", "sml": "SML", "tcl": "TCL", "vhdl": "VHDL",
-        "gif": "GIF", "exe": "EXE", "http": "HTTP", "i18n": "i18n", "cuda": "CUDA",
-        "abap": "ABAP", "sas": "SAS", "tex": "TeX", "r": "R", "c": "C", "h": "H",
-        "v": "V", "go": "Go", "cplus": "C++", "csharp": "C#", "fsharp": "F#",
-    }
-    for p in parts:
-        low = p.lower()
-        out.append(acronyms.get(low, p.capitalize()))
-    return " ".join(out)
+    return " ".join(
+        _ACRONYMS.get(p.lower(), p.capitalize())
+        for p in _SLUG_SPLIT_RE.split(slug)
+        if p
+    )
 
 
 def humanize_pascal(name: str) -> str:
-    base = re.sub(r"Icon$", "", name)
-    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])", " ", base)
-    return spaced.strip()
+    base = _ICON_SUFFIX_RE.sub("", name)
+    return _PASCAL_SPLIT_RE.sub(" ", base).strip()
 
 
 def build_tags(tokens: list[str], extra: list[str] | None = None) -> str:
@@ -395,7 +422,7 @@ def build_tags(tokens: list[str], extra: list[str] | None = None) -> str:
     seen: set[str] = set()
 
     def add_words(text: str) -> None:
-        for w in re.split(r"[\s_\-]+", text.lower()):
+        for w in _TAG_SPLIT_RE.split(text.lower()):
             if w and w not in seen:
                 seen.add(w)
                 tags.append(w)
@@ -403,10 +430,12 @@ def build_tags(tokens: list[str], extra: list[str] | None = None) -> str:
     for tok in tokens:
         low = tok.lower()
         add_words(low)
-        if low in COLOR_WORDS:
-            add_words(COLOR_WORDS[low])
-        if low in RU_TAG_MAP:
-            add_words(RU_TAG_MAP[low])
+        cw = COLOR_WORDS.get(low)
+        if cw:
+            add_words(cw)
+        rt = RU_TAG_MAP.get(low)
+        if rt:
+            add_words(rt)
     if extra:
         for ex in extra:
             add_words(ex)
@@ -416,8 +445,10 @@ def build_tags(tokens: list[str], extra: list[str] | None = None) -> str:
 def classify_folder_svg(stem: str) -> str:
     if stem in ("folder", "folder-open"):
         return "folders"
-    for color in COLOR_WORDS:
-        if stem == f"folder-{color}" or stem.startswith(f"folder-{color}-"):
+    if stem.startswith("folder-"):
+        rest = stem[7:]
+        color_part = rest.split("-", 1)[0]
+        if color_part in COLOR_WORDS:
             return "folders"
     return "project_folders"
 
@@ -435,42 +466,214 @@ def classify_file_svg(stem: str) -> str:
 def classify_material(name: str) -> str:
     if name in FOLDER_MATERIAL_NAMES:
         return "folders"
-    for pat in DEV_AI_MATERIAL_PATTERNS:
-        if pat in name:
-            return "dev"
-    for pat in WORK_CHAT_MATERIAL_PATTERNS:
-        if pat in name:
-            return "work"
+    if _DEV_AI_MATERIAL_RE.search(name):
+        return "dev"
+    if _WORK_CHAT_MATERIAL_RE.search(name):
+        return "work"
     return "media_ui"
 
 
+MATERIAL_REGISTRY_SIGNATURES = (
+    "FolderIcon",
+    "RocketLaunchIcon",
+    "SettingsIcon",
+    "SearchIcon",
+    "StarIcon",
+    "DeleteIcon",
+    "ChatIcon",
+    "CodeIcon",
+    "ArchiveIcon",
+    "BookmarkIcon",
+)
+
+_IDENT_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$")
+_PAIR_RE = re.compile(r'["\']?([A-Za-z0-9_$]+)["\']?\s*:\s*([A-Za-z0-9_$]+)')
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _find_enclosing_object_literal(text: str, pos: int, max_scan: int = 128_000) -> tuple[int, int] | None:
+    """Locate the innermost `{...}` enclosing `pos` (brace-balanced)."""
+    depth = 0
+    open_idx = -1
+    min_pos = max(0, pos - max_scan)
+    for i in range(pos, min_pos - 1, -1):
+        ch = text[i]
+        if ch == "}":
+            depth += 1
+        elif ch == "{":
+            if depth == 0:
+                open_idx = i
+                break
+            depth -= 1
+    if open_idx == -1:
+        return None
+
+    depth = 0
+    max_pos = min(len(text), open_idx + max_scan)
+    for j in range(open_idx, max_pos):
+        ch = text[j]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return open_idx, j
+    return None
+
+
+def find_material_registry(main_js: str) -> tuple[int, str]:
+    """Structurally locate the Material Symbols icon registry object in main.js.
+
+    Instead of relying on a minified variable name (like `var JSa={`), searches
+    for object literals containing characteristic Material Symbol keys such as
+    `FolderIcon:` and `RocketLaunchIcon:` mapped to identifier references.
+    """
+    candidates: dict[int, tuple[int, int, str]] = {}
+    checked_opens: set[int] = set()
+    for needle in _ANCHOR_NEEDLES:
+        pos = 0
+        nlen = len(needle)
+        while True:
+            idx = main_js.find(needle, pos)
+            if idx == -1:
+                break
+            pos = idx + nlen
+            if idx > 0 and main_js[idx - 1] in _IDENT_CHARS:
+                continue
+            if not _ANCHOR_SUFFIX_RE.match(main_js, pos):
+                continue
+            bounds = _find_enclosing_object_literal(main_js, idx)
+            if not bounds:
+                continue
+            open_idx, close_idx = bounds
+            if open_idx in checked_opens:
+                continue
+            checked_opens.add(open_idx)
+            body = main_js[open_idx + 1 : close_idx]
+            pairs = _PAIR_RE.findall(body)
+            if not pairs:
+                continue
+            icon_keys = {k for k, _v in pairs if k.endswith("Icon")}
+            if len(icon_keys) < 2:
+                continue
+            # Ensure this object is genuinely an icon registry (majority *Icon keys)
+            if len(icon_keys) / len(pairs) < 0.7:
+                continue
+            sig_hits = sum(1 for sig in MATERIAL_REGISTRY_SIGNATURES if sig in icon_keys)
+            if sig_hits >= 2:
+                candidates[open_idx] = (sig_hits, len(pairs), body)
+
+    if not candidates:
+        raise RuntimeError(
+            "Could not structurally locate Material Symbols icon registry in main.js "
+            "(expected an object literal containing keys like FolderIcon / RocketLaunchIcon)."
+        )
+
+    best_open = max(candidates, key=lambda idx: (candidates[idx][0], candidates[idx][1]))
+    return best_open, candidates[best_open][2]
+
+
+_SVG_PATH_RE = re.compile(r'd:\s*["\']([^"\']+)["\']')
+_SVG_VB_RE = re.compile(r'viewBox:\s*["\']([^"\']+)["\']')
+
+
+def _find_var_definition(main_js: str, var_name: str, end_pos: int) -> int:
+    """Find the last identifier-boundary assignment `<var_name>=` before `end_pos`."""
+    needle = f"{var_name}="
+    search_end = end_pos
+    while search_end > 0:
+        pos = main_js.rfind(needle, 0, search_end)
+        if pos == -1:
+            return -1
+        # Verify left boundary is not part of a longer identifier (e.g. fooBar=)
+        if pos == 0 or main_js[pos - 1] not in _IDENT_CHARS:
+            # Verify right boundary is not `==`
+            after = pos + len(needle)
+            if after < len(main_js) and main_js[after] != "=":
+                return pos
+        search_end = pos
+    return -1
+
+
+def _extract_svg_from_pos(main_js: str, var_name: str, pos: int) -> tuple[str, str] | None:
+    dn = main_js.find(f"{var_name}.displayName=", pos, pos + 5000)
+    snippet = main_js[pos : dn if dn != -1 else pos + 2500]
+    m_path = _SVG_PATH_RE.search(snippet)
+    if not m_path:
+        return None
+    m_vb = _SVG_VB_RE.search(snippet)
+    vb = m_vb.group(1) if m_vb else "0 -960 960 960"
+    return vb, m_path.group(1)
+
+
+def _extract_svg_for_var(main_js: str, var_name: str, end_pos: int) -> tuple[str, str] | None:
+    """Resolve SVG (viewBox, d) for `var_name`, walking past shadowed assignments and supporting function declarations."""
+    # 1. Fast path: backward scan of `<var_name>=` assignments (handles shadowing like `A=0` after real def)
+    search_end = end_pos
+    for _ in range(16):
+        pos = _find_var_definition(main_js, var_name, search_end)
+        if pos == -1:
+            break
+        res = _extract_svg_from_pos(main_js, var_name, pos)
+        if res is not None:
+            return res
+        search_end = pos
+
+    # 2. Fallback: `function <var_name>(` or spaced `<var_name> =` declarations
+    fn_needle = f"function {var_name}("
+    search_end = end_pos
+    for _ in range(8):
+        pos = main_js.rfind(fn_needle, 0, search_end)
+        if pos == -1:
+            break
+        if pos == 0 or main_js[pos - 1] not in _IDENT_CHARS:
+            res = _extract_svg_from_pos(main_js, var_name, pos)
+            if res is not None:
+                return res
+        search_end = pos
+
+    spaced_re = re.compile(
+        rf"(?<![A-Za-z0-9_$])(?:function\s+{re.escape(var_name)}\s*\(|{re.escape(var_name)}\s*=(?!=))"
+    )
+    window_start = max(0, end_pos - 2_000_000)
+    matches = list(spaced_re.finditer(main_js, window_start, end_pos))
+    for m in reversed(matches[-12:]):
+        res = _extract_svg_from_pos(main_js, var_name, m.start())
+        if res is not None:
+            return res
+    return None
+
+
 def extract_material_symbols(main_js: str) -> list[dict]:
-    m1 = main_js.find("var JSa={")
-    if m1 == -1:
-        raise RuntimeError("Could not find JSa icon registry in main.js")
-    m2 = main_js.find("};", m1)
-    jsa_body = main_js[m1 + len("var JSa={") : m2]
-    pairs = re.findall(r"([A-Za-z0-9_$]+)\s*:\s*([A-Za-z0-9_$]+)", jsa_body)
+    reg_open, reg_body = find_material_registry(main_js)
+    pairs = _PAIR_RE.findall(reg_body)
 
     items: list[dict] = []
+    seen_ids: set[str] = set()
     for icon_name, var_name in pairs:
-        pos = main_js.rfind(f"{var_name}=", 0, m1)
-        if pos == -1:
+        if not icon_name.endswith("Icon"):
             continue
-        dn = main_js.find(f"{var_name}.displayName=", pos, pos + 5000)
-        snippet = main_js[pos : dn if dn != -1 else pos + 2500]
-        m_path = re.search(r'd:\s*["\']([^"\']+)["\']', snippet)
-        if not m_path:
+        icon_id = f"mat:{icon_name}"
+        if icon_id in seen_ids:
             continue
-        m_vb = re.search(r'viewBox:\s*["\']([^"\']+)["\']', snippet)
-        vb = m_vb.group(1) if m_vb else "0 -960 960 960"
-        d = m_path.group(1)
+        found = _extract_svg_for_var(main_js, var_name, reg_open)
+        if found is None:
+            continue
+        vb, d = found
 
         label = humanize_pascal(icon_name)
         tokens = [w.lower() for w in label.split()]
         cat = classify_material(icon_name)
+        seen_ids.add(icon_id)
         items.append({
-            "id": f"mat:{icon_name}",
+            "id": icon_id,
             "name": label,
             "cat": cat,
             "kind": "svg",
@@ -482,9 +685,12 @@ def extract_material_symbols(main_js: str) -> list[dict]:
     return items
 
 
-def build_catalog(ls_path: Path) -> dict:
-    zf = open_embedded_web_zip(ls_path)
-    names = zf.namelist()
+def build_catalog(ls_path: Path, source_sha: str | None = None) -> dict:
+    if source_sha is None:
+        source_sha = sha256_file(ls_path)
+    with open_embedded_web_zip(ls_path) as zf:
+        names = zf.namelist()
+        main_js = zf.read("main.js").decode("utf-8", errors="replace")
 
     folder_items: list[dict] = []
     for rel in sorted(n for n in names if n.startswith("symbols-icons/icons/folders/") and n.endswith(".svg")):
@@ -521,7 +727,6 @@ def build_catalog(ls_path: Path) -> dict:
             "tags": build_tags(tokens, extra),
         })
 
-    main_js = zf.read("main.js").decode("utf-8", errors="replace")
     material_items = extract_material_symbols(main_js)
 
     # Order: Folders -> Project Folders -> Languages -> Frameworks -> Dev/AI -> Work/Chats -> Media/UI
@@ -549,10 +754,41 @@ def build_catalog(ls_path: Path) -> dict:
 
     return {
         "version": 1,
+        "sourceSha256": source_sha,
         "total": len(all_items),
         "categories": categories,
         "icons": all_items,
     }
+
+
+def write_catalog_atomic(catalog: dict, out_path: Path) -> None:
+    tmp_path = out_path.with_name(out_path.name + ".tmp")
+    try:
+        tmp_path.write_text(
+            json.dumps(catalog, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, out_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def rebuild_catalog_if_needed(ls_path: Path, out_path: Path = DEFAULT_OUT) -> bool:
+    """Rebuild icons_catalog.json if missing or if language_server SHA256 changed."""
+    if not ls_path.exists():
+        return False
+    cur_sha = sha256_file(ls_path)
+    if out_path.exists():
+        try:
+            existing = json.loads(out_path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict) and existing.get("sourceSha256") == cur_sha:
+                return False
+        except Exception:
+            pass
+    catalog = build_catalog(ls_path, source_sha=cur_sha)
+    write_catalog_atomic(catalog, out_path)
+    return True
 
 
 def main() -> int:
@@ -566,10 +802,7 @@ def main() -> int:
         return 1
 
     catalog = build_catalog(args.ls_bin)
-    args.out.write_text(
-        json.dumps(catalog, ensure_ascii=False, separators=(",", ":")),
-        encoding="utf-8",
-    )
+    write_catalog_atomic(catalog, args.out)
 
     counts: dict[str, int] = {}
     for icon in catalog["icons"]:

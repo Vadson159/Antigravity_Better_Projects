@@ -28,12 +28,23 @@ function Stop-AntigravityIfRunning {
         if (-not (Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)) { break }
         Start-Sleep -Milliseconds 300
     }
+    if (Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue) {
+        throw "Antigravity did not stop in time. Close it manually and run patch.ps1 again."
+    }
     Start-Sleep -Milliseconds 500
     return $true
 }
 
-if (-not (Test-Path $AsarPath)) {
+if (-not $AsarPath -or -not (Test-Path -LiteralPath $AsarPath -PathType Leaf)) {
     throw "app.asar not found: $AsarPath"
+}
+
+if ($PSBoundParameters.ContainsKey('AsarPath') -and -not $PSBoundParameters.ContainsKey('ExePath')) {
+    $resolvedAsar = (Resolve-Path -LiteralPath $AsarPath).Path
+    $asarDir = Split-Path -Parent $resolvedAsar
+    $parentDir = if ($asarDir) { Split-Path -Parent $asarDir } else { '' }
+    $derivedExe = if ($parentDir) { Join-Path $parentDir 'Antigravity.exe' } else { '' }
+    $ExePath = if ($derivedExe -and (Test-Path -LiteralPath $derivedExe -PathType Leaf)) { $derivedExe } else { '' }
 }
 
 $wasRunning = Stop-AntigravityIfRunning
@@ -46,7 +57,7 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "Done! Antigravity Better Projects has been installed." -ForegroundColor Green
 
-if ((-not $NoRelaunch) -and ($wasRunning -or (Test-Path $ExePath))) {
+if ((-not $NoRelaunch) -and $ExePath -and (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
     Write-Host "Launching Antigravity..." -ForegroundColor Cyan
     Start-Process -FilePath $ExePath
 }

@@ -68,19 +68,53 @@ DEFAULT_ASAR = find_default_asar()
 DEFAULT_MOD_DIR = Path(__file__).resolve().parent
 
 
+def _read_asar_header_from_file(f, asar_path: Path) -> tuple[dict, int]:
+    header_prefix = f.read(16)
+    if len(header_prefix) < 16:
+        raise ValueError(f"Invalid ASAR file (too short): {asar_path}")
+    p0, p1, _p2, p3 = struct.unpack("<IIII", header_prefix)
+    if p0 != 4:
+        raise ValueError(f"Unexpected ASAR pickle header size: {p0}")
+    hdr_json_bytes = f.read(p3)
+    if len(hdr_json_bytes) < p3:
+        raise ValueError(f"Invalid ASAR file (truncated header): {asar_path}")
+    payload_offset = 8 + p1
+    header = json.loads(hdr_json_bytes.decode("utf-8"))
+    return header, payload_offset
+
+
+def read_asar_header(asar_path: Path) -> tuple[dict, int]:
+    """Read only the ASAR JSON header and payload offset without loading the payload."""
+    with asar_path.open("rb") as f:
+        return _read_asar_header_from_file(f, asar_path)
+
+
+def read_asar_files(
+    asar_path: Path, rel_paths: tuple[str, ...] | list[str]
+) -> tuple[dict, int, dict[str, bytes]]:
+    """Read only specific packed files from an ASAR archive via direct seeks."""
+    with asar_path.open("rb") as f:
+        header, payload_offset = _read_asar_header_from_file(f, asar_path)
+        result: dict[str, bytes] = {}
+        for rel in rel_paths:
+            node = get_node(header, rel)
+            if node.get("unpacked"):
+                raise ValueError(f"Expected packed ASAR entry, got unpacked: {rel}")
+            off = int(node["offset"])
+            size = int(node["size"])
+            f.seek(payload_offset + off)
+            data = f.read(size)
+            if len(data) != size:
+                raise ValueError(f"Truncated ASAR entry {rel}: expected {size} bytes, got {len(data)}")
+            result[rel] = data
+    return header, payload_offset, result
+
+
 def read_asar(asar_path: Path) -> tuple[dict, int, bytes]:
     with asar_path.open("rb") as f:
-        header_prefix = f.read(16)
-        if len(header_prefix) < 16:
-            raise ValueError(f"Invalid ASAR file (too short): {asar_path}")
-        p0, p1, _p2, p3 = struct.unpack("<IIII", header_prefix)
-        if p0 != 4:
-            raise ValueError(f"Unexpected ASAR pickle header size: {p0}")
-        hdr_json_bytes = f.read(p3)
-        payload_offset = 8 + p1
+        header, payload_offset = _read_asar_header_from_file(f, asar_path)
         f.seek(payload_offset)
         payload = f.read()
-    header = json.loads(hdr_json_bytes.decode("utf-8"))
     return header, payload_offset, payload
 
 
@@ -102,12 +136,15 @@ def read_asar_file(header: dict, payload: bytes, rel_path: str) -> bytes:
 
 def compute_integrity(data: bytes) -> dict:
     full_hash = hashlib.sha256(data).hexdigest()
-    blocks = []
-    if len(data) == 0:
-        blocks.append(hashlib.sha256(b"").hexdigest())
+    n = len(data)
+    if n <= BLOCK_SIZE:
+        blocks = [full_hash]
     else:
-        for i in range(0, len(data), BLOCK_SIZE):
-            blocks.append(hashlib.sha256(data[i : i + BLOCK_SIZE]).hexdigest())
+        mv = memoryview(data)
+        blocks = [
+            hashlib.sha256(mv[i : i + BLOCK_SIZE]).hexdigest()
+            for i in range(0, n, BLOCK_SIZE)
+        ]
     return {
         "algorithm": "SHA256",
         "hash": full_hash,
@@ -116,14 +153,21 @@ def compute_integrity(data: bytes) -> dict:
     }
 
 
-def rebuild_asar(
+def _clone_header_node(obj):
+    if isinstance(obj, dict):
+        return {k: _clone_header_node(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_clone_header_node(x) for x in obj]
+    return obj
+
+
+def _plan_asar_rebuild(
     orig_header: dict,
-    orig_payload: bytes,
     replacements: dict[str, bytes],
-    out_path: Path,
-) -> None:
-    new_header = json.loads(json.dumps(orig_header))
-    chunks: list[bytes] = []
+) -> tuple[bytes, list[tuple]]:
+    """Build updated ASAR header bytes + coalesced write operations."""
+    new_header = _clone_header_node(orig_header)
+    ops: list[tuple] = []
     cursor = 0
 
     def walk(node: dict, prefix: str = "") -> None:
@@ -142,17 +186,23 @@ def rebuild_asar(
             else:
                 if rel in replacements:
                     data = replacements[rel]
-                    entry["size"] = len(data)
+                    size = len(data)
+                    entry["size"] = size
                     entry["offset"] = str(cursor)
                     if "integrity" in entry:
                         entry["integrity"] = compute_integrity(data)
+                    ops.append(("bytes", data))
+                    cursor += size
                 else:
                     old_off = int(entry["offset"])
                     old_size = int(entry["size"])
-                    data = orig_payload[old_off : old_off + old_size]
                     entry["offset"] = str(cursor)
-                chunks.append(data)
-                cursor += len(data)
+                    if old_size > 0:
+                        if ops and ops[-1][0] == "copy" and ops[-1][1] + ops[-1][2] == old_off:
+                            ops[-1] = ("copy", ops[-1][1], ops[-1][2] + old_size)
+                        else:
+                            ops.append(("copy", old_off, old_size))
+                    cursor += old_size
 
     walk(new_header)
 
@@ -164,14 +214,56 @@ def rebuild_asar(
     p2 = 4 + aligned_len
     p1 = 4 + p2
     prefix = struct.pack("<IIII", 4, p1, p2, json_len)
+    header_blob = prefix + hdr_bytes + (b"\x00" * pad_len if pad_len else b"")
+    return header_blob, ops
 
+
+def rebuild_asar(
+    orig_header: dict,
+    orig_payload: bytes,
+    replacements: dict[str, bytes],
+    out_path: Path,
+) -> None:
+    header_blob, ops = _plan_asar_rebuild(orig_header, replacements)
+    mv = memoryview(orig_payload)
     with out_path.open("wb") as f:
-        f.write(prefix)
-        f.write(hdr_bytes)
-        if pad_len:
-            f.write(b"\x00" * pad_len)
-        for chunk in chunks:
-            f.write(chunk)
+        f.write(header_blob)
+        for op in ops:
+            if op[0] == "bytes":
+                f.write(op[1])
+            else:
+                _, off, size = op
+                f.write(mv[off : off + size])
+
+
+def rebuild_asar_from_file(
+    src_asar_path: Path,
+    orig_header: dict,
+    payload_offset: int,
+    replacements: dict[str, bytes],
+    out_path: Path,
+) -> None:
+    """Stream-rebuild an ASAR archive directly from source file using constant (~1 MB) RAM."""
+    if src_asar_path.resolve() == out_path.resolve():
+        raise ValueError("rebuild_asar_from_file requires out_path to differ from src_asar_path")
+    header_blob, ops = _plan_asar_rebuild(orig_header, replacements)
+    buf = bytearray(1024 * 1024)
+    mv = memoryview(buf)
+    with src_asar_path.open("rb") as src_f, out_path.open("wb") as dst_f:
+        dst_f.write(header_blob)
+        for op in ops:
+            if op[0] == "bytes":
+                dst_f.write(op[1])
+            else:
+                _, off, remaining = op
+                src_f.seek(payload_offset + off)
+                while remaining > 0:
+                    chunk_len = remaining if remaining < len(buf) else len(buf)
+                    nread = src_f.readinto(mv[:chunk_len])
+                    if not nread:
+                        raise IOError(f"Unexpected EOF while copying ASAR payload from {src_asar_path}")
+                    dst_f.write(mv[:nread])
+                    remaining -= nread
 
 
 def build_utils_hook_block(mod_dir: Path) -> str:
@@ -196,10 +288,16 @@ def build_preload_hook_block() -> str:
 try {{
     const __agElectron = require('electron');
     __agElectron.contextBridge.exposeInMainWorld('__agColorMod', {{
-        // V2 unified styles API (chats + projects, custom hex colors + icons)
+        // V2 unified styles API (chats + projects, custom hex colors, icons, emoji, custom uploads, badges, aliases)
         loadState: () => __agElectron.ipcRenderer.invoke('ag-color-mod:load-state'),
         saveState: (state) => __agElectron.ipcRenderer.invoke('ag-color-mod:save-state', state),
         getCatalog: () => __agElectron.ipcRenderer.invoke('ag-color-mod:get-catalog'),
+        listCustomIcons: () => __agElectron.ipcRenderer.invoke('ag-color-mod:list-custom-icons'),
+        pickCustomIcon: () => __agElectron.ipcRenderer.invoke('ag-color-mod:pick-custom-icon'),
+        importCustomIcon: (payload) => __agElectron.ipcRenderer.invoke('ag-color-mod:import-custom-icon', payload),
+        deleteCustomIcon: (iconId) => __agElectron.ipcRenderer.invoke('ag-color-mod:delete-custom-icon', iconId),
+        detectProjectIcon: (payload) => __agElectron.ipcRenderer.invoke('ag-color-mod:detect-project-icon', payload),
+        pickProjectFolder: () => __agElectron.ipcRenderer.invoke('ag-color-mod:pick-project-folder'),
         onStateChanged: (callback) => {{
             const handler = (_event, state) => {{
                 try {{ callback(state); }} catch {{}}
@@ -244,7 +342,8 @@ try {{
                 const id = chatRow.getAttribute('data-cascade-id');
                 if (id) {{
                     const link = chatRow.querySelector('a[aria-label]');
-                    const label = (link?.getAttribute('aria-label') || chatRow.textContent || '').trim().slice(0, 120);
+                    const titleSpan = chatRow.querySelector('.truncate:not(.ag-bp-alias):not(.ag-bp-badge)');
+                    const label = (link?.getAttribute('aria-label') || titleSpan?.textContent || '').trim().slice(0, 120);
                     return {{ kind: 'chat', id, label, x: e?.clientX || 0, y: e?.clientY || 0 }};
                 }}
             }}
@@ -258,8 +357,8 @@ try {{
                     : projContainer.querySelector?.('[data-testid="project-header"]');
                 const label = (
                     headerBtn?.getAttribute('data-project-label')
+                    || headerBtn?.querySelector?.('.truncate:not(.ag-bp-alias):not(.ag-bp-badge)')?.textContent
                     || headerBtn?.querySelector?.('.truncate')?.textContent
-                    || headerBtn?.textContent
                     || ''
                 ).trim();
                 let projectId = null;
@@ -267,9 +366,26 @@ try {{
                     || projContainer.querySelector?.('a[href*="project="]');
                 if (addLink) {{
                     try {{
-                        const parsed = new URL(addLink.getAttribute('href') || '', window.location.href);
-                        projectId = parsed.searchParams.get('project');
+                        const href = addLink.getAttribute('href') || '';
+                        const hashIdx = href.indexOf('#');
+                        const queryPart = hashIdx === -1 ? href : href.slice(0, hashIdx);
+                        if (queryPart.includes('?')) {{
+                            const pm = /[?&]project=([^&]+)/.exec(queryPart);
+                            if (pm) {{
+                                const rawPid = pm[1];
+                                projectId = rawPid.includes('%') || rawPid.includes('+')
+                                    ? decodeURIComponent(rawPid.replace(/\\+/g, ' '))
+                                    : rawPid;
+                            }}
+                        }}
                     }} catch {{}}
+                }}
+                if (!projectId) {{
+                    const dropHolder = projContainer.closest?.('[data-sidebar-section-drop-id]');
+                    const dropId = dropHolder?.getAttribute('data-sidebar-section-drop-id');
+                    if (dropId && dropId !== 'all' && dropId !== 'outside-of-project' && !dropId.startsWith('convgroup:')) {{
+                        projectId = dropId;
+                    }}
                 }}
                 const id = projectId ? ('id:' + projectId) : (label ? ('label:' + label) : null);
                 if (id) {{
@@ -280,9 +396,11 @@ try {{
         return null;
     }};
 
+    let __agHasCtxTarget = false;
     const __agSendCtxTarget = (e) => {{
         try {{
             const target = __agResolveCtxTarget(e);
+            __agHasCtxTarget = Boolean(target);
             __agElectron.ipcRenderer.send('ag-color-mod:set-ctx-target', target);
         }} catch {{}}
     }};
@@ -291,7 +409,17 @@ try {{
         try {{
             document.addEventListener('contextmenu', __agSendCtxTarget, true);
             document.addEventListener('pointerdown', (e) => {{
-                if (e && e.button === 2) __agSendCtxTarget(e);
+                if (!e) return;
+                if (e.button === 2) {{
+                    __agSendCtxTarget(e);
+                }} else if (e.button === 0 && __agHasCtxTarget) {{
+                    const raw = e.target;
+                    const el = raw instanceof Element ? raw : raw?.parentElement;
+                    if (!el?.closest?.('[data-testid="conversation-kebab"], [data-testid="project-header-actions"]')) {{
+                        __agHasCtxTarget = false;
+                        __agElectron.ipcRenderer.send('ag-color-mod:set-ctx-target', null);
+                    }}
+                }}
             }}, true);
         }} catch {{}}
     }};
@@ -380,41 +508,74 @@ def patch_ipc_handlers_js(text: str) -> str:
     return clean[: m.start()] + ctx_snippet + clean[m.start() :]
 
 
-def verify_js_syntax(name: str, code: str) -> None:
+def verify_js_files_syntax(files: dict[str, str]) -> None:
+    """Validate JS syntax for one or more files in parallel using `node --check`."""
     node = shutil.which("node")
-    if not node:
+    if not node or not files:
         return
-    with tempfile.NamedTemporaryFile(
-        mode="w", suffix=f"_{Path(name).name}", encoding="utf-8", delete=False
-    ) as tf:
-        tf.write(code)
-        tmp_js = Path(tf.name)
+    tmp_entries: list[tuple[str, Path]] = []
+    procs: list[tuple[str, subprocess.Popen]] = []
     try:
-        res = subprocess.run(
-            [node, "--check", str(tmp_js)],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(
-                f"node --check failed for {name}:\n{res.stderr or res.stdout}"
+        for name, code in files.items():
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=f"_{Path(name).name}", encoding="utf-8", delete=False
+            ) as tf:
+                tf.write(code)
+                tmp_js = Path(tf.name)
+            tmp_entries.append((name, tmp_js))
+            procs.append(
+                (
+                    name,
+                    subprocess.Popen(
+                        [node, "--check", str(tmp_js)],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    ),
+                )
             )
+        for name, proc in procs:
+            try:
+                stdout, stderr = proc.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                raise RuntimeError(f"node --check timed out for {name}")
+            if proc.returncode != 0:
+                raise RuntimeError(
+                    f"node --check failed for {name}:\n{stderr or stdout}"
+                )
     finally:
-        tmp_js.unlink(missing_ok=True)
+        for _name, proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.communicate(timeout=2)
+                except Exception:
+                    pass
+        for _name, tmp_js in tmp_entries:
+            tmp_js.unlink(missing_ok=True)
+
+
+def verify_js_syntax(name: str, code: str) -> None:
+    verify_js_files_syntax({name: code})
+
+
+TARGET_JS_FILES = ("dist/utils.js", "dist/preload.js", "dist/ipcHandlers.js")
 
 
 def check_status(asar_path: Path) -> tuple[bool, bool, bool]:
-    header, _off, payload = read_asar(asar_path)
-    utils_js = read_asar_file(header, payload, "dist/utils.js").decode("utf-8", errors="replace")
-    preload_js = read_asar_file(header, payload, "dist/preload.js").decode("utf-8", errors="replace")
-    ipc_js = read_asar_file(header, payload, "dist/ipcHandlers.js").decode("utf-8", errors="replace")
+    _header, _off, files = read_asar_files(asar_path, TARGET_JS_FILES)
+    utils_js = files["dist/utils.js"].decode("utf-8", errors="replace")
+    preload_js = files["dist/preload.js"].decode("utf-8", errors="replace")
+    ipc_js = files["dist/ipcHandlers.js"].decode("utf-8", errors="replace")
     return (
         (MARKER_START in utils_js and CALL_START in utils_js),
         (
             MARKER_START in preload_js
             and "ag-color-mod:load-state" in preload_js
             and "ag-color-mod:set-ctx-target" in preload_js
+            and "ag-color-mod:detect-project-icon" in preload_js
         ),
         (CTX_START in ipc_js),
     )
@@ -424,10 +585,10 @@ def do_patch(asar_path: Path, mod_dir: Path) -> None:
     if not asar_path.exists():
         raise FileNotFoundError(f"app.asar not found: {asar_path}")
 
-    header, _off, payload = read_asar(asar_path)
-    orig_utils = read_asar_file(header, payload, "dist/utils.js").decode("utf-8")
-    orig_preload = read_asar_file(header, payload, "dist/preload.js").decode("utf-8")
-    orig_ipc = read_asar_file(header, payload, "dist/ipcHandlers.js").decode("utf-8")
+    header, payload_offset, orig_files = read_asar_files(asar_path, TARGET_JS_FILES)
+    orig_utils = orig_files["dist/utils.js"].decode("utf-8")
+    orig_preload = orig_files["dist/preload.js"].decode("utf-8")
+    orig_ipc = orig_files["dist/ipcHandlers.js"].decode("utf-8")
 
     already_patched = (
         MARKER_START in orig_utils
@@ -437,7 +598,13 @@ def do_patch(asar_path: Path, mod_dir: Path) -> None:
     bak_path = asar_path.with_suffix(".asar.bak")
 
     if not already_patched:
-        shutil.copy2(asar_path, bak_path)
+        tmp_bak = bak_path.with_name(bak_path.name + ".tmp")
+        try:
+            shutil.copy2(asar_path, tmp_bak)
+            os.replace(tmp_bak, bak_path)
+        except Exception:
+            tmp_bak.unlink(missing_ok=True)
+            raise
         print(f"[OK] Saved clean backup: {bak_path}")
     elif not bak_path.exists():
         print("[WARN] app.asar already patched and no .bak found; updating patch in-place.")
@@ -446,43 +613,57 @@ def do_patch(asar_path: Path, mod_dir: Path) -> None:
     new_preload = patch_preload_js(orig_preload)
     new_ipc = patch_ipc_handlers_js(orig_ipc)
 
-    verify_js_syntax("dist/utils.js", new_utils)
-    verify_js_syntax("dist/preload.js", new_preload)
-    verify_js_syntax("dist/ipcHandlers.js", new_ipc)
+    verify_js_files_syntax(
+        {
+            "dist/utils.js": new_utils,
+            "dist/preload.js": new_preload,
+            "dist/ipcHandlers.js": new_ipc,
+        }
+    )
     print("[OK] Patched JS syntax verified with node --check")
 
     tmp_asar = asar_path.with_suffix(".asar.tmp")
-    rebuild_asar(
-        header,
-        payload,
-        {
-            "dist/utils.js": new_utils.encode("utf-8"),
-            "dist/preload.js": new_preload.encode("utf-8"),
-            "dist/ipcHandlers.js": new_ipc.encode("utf-8"),
-        },
-        tmp_asar,
-    )
+    try:
+        rebuild_asar_from_file(
+            asar_path,
+            header,
+            payload_offset,
+            {
+                "dist/utils.js": new_utils.encode("utf-8"),
+                "dist/preload.js": new_preload.encode("utf-8"),
+                "dist/ipcHandlers.js": new_ipc.encode("utf-8"),
+            },
+            tmp_asar,
+        )
 
-    u_ok, p_ok, i_ok = check_status(tmp_asar)
-    if not (u_ok and p_ok and i_ok):
+        u_ok, p_ok, i_ok = check_status(tmp_asar)
+        if not (u_ok and p_ok and i_ok):
+            raise RuntimeError(f"Sanity check failed on rebuilt ASAR: {(u_ok, p_ok, i_ok)}")
+
+        os.replace(tmp_asar, asar_path)
+    except Exception:
         tmp_asar.unlink(missing_ok=True)
-        raise RuntimeError(f"Sanity check failed on rebuilt ASAR: {(u_ok, p_ok, i_ok)}")
-
-    os.replace(tmp_asar, asar_path)
+        raise
     print(f"[OK] Patched successfully: {asar_path}")
 
 
 def do_unpatch(asar_path: Path) -> None:
     bak_path = asar_path.with_suffix(".asar.bak")
     if bak_path.exists():
-        shutil.copy2(bak_path, asar_path)
+        tmp_asar = asar_path.with_suffix(".asar.tmp")
+        try:
+            shutil.copy2(bak_path, tmp_asar)
+            os.replace(tmp_asar, asar_path)
+        except Exception:
+            tmp_asar.unlink(missing_ok=True)
+            raise
         print(f"[OK] Restored original app.asar from {bak_path}")
         return
 
-    header, _off, payload = read_asar(asar_path)
-    orig_utils = read_asar_file(header, payload, "dist/utils.js").decode("utf-8")
-    orig_preload = read_asar_file(header, payload, "dist/preload.js").decode("utf-8")
-    orig_ipc = read_asar_file(header, payload, "dist/ipcHandlers.js").decode("utf-8")
+    header, payload_offset, orig_files = read_asar_files(asar_path, TARGET_JS_FILES)
+    orig_utils = orig_files["dist/utils.js"].decode("utf-8")
+    orig_preload = orig_files["dist/preload.js"].decode("utf-8")
+    orig_ipc = orig_files["dist/ipcHandlers.js"].decode("utf-8")
     if (
         MARKER_START not in orig_utils
         and MARKER_START not in orig_preload
@@ -494,30 +675,208 @@ def do_unpatch(asar_path: Path) -> None:
     clean_utils = strip_block(strip_block(orig_utils, CALL_START, CALL_END), MARKER_START, MARKER_END)
     clean_preload = strip_block(orig_preload, MARKER_START, MARKER_END)
     clean_ipc = strip_block(orig_ipc, CTX_START, CTX_END)
-    verify_js_syntax("dist/utils.js", clean_utils)
-    verify_js_syntax("dist/preload.js", clean_preload)
-    verify_js_syntax("dist/ipcHandlers.js", clean_ipc)
+    verify_js_files_syntax(
+        {
+            "dist/utils.js": clean_utils,
+            "dist/preload.js": clean_preload,
+            "dist/ipcHandlers.js": clean_ipc,
+        }
+    )
 
     tmp_asar = asar_path.with_suffix(".asar.tmp")
-    rebuild_asar(
-        header,
-        payload,
-        {
-            "dist/utils.js": clean_utils.encode("utf-8"),
-            "dist/preload.js": clean_preload.encode("utf-8"),
-            "dist/ipcHandlers.js": clean_ipc.encode("utf-8"),
-        },
-        tmp_asar,
-    )
-    os.replace(tmp_asar, asar_path)
+    try:
+        rebuild_asar_from_file(
+            asar_path,
+            header,
+            payload_offset,
+            {
+                "dist/utils.js": clean_utils.encode("utf-8"),
+                "dist/preload.js": clean_preload.encode("utf-8"),
+                "dist/ipcHandlers.js": clean_ipc.encode("utf-8"),
+            },
+            tmp_asar,
+        )
+        os.replace(tmp_asar, asar_path)
+    except Exception:
+        tmp_asar.unlink(missing_ok=True)
+        raise
     print(f"[OK] Stripped patch markers from {asar_path}")
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def do_doctor(asar_path: Path, mod_dir: Path) -> int:
+    """Print diagnostic report covering ASAR patch state, backup, styles, and icon catalog."""
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    print("=== Antigravity Better Projects Doctor ===")
+    print(f"Platform   : {sys.platform}")
+    print(f"Python     : {sys.version.split()[0]}")
+    node_bin = shutil.which("node")
+    if node_bin:
+        try:
+            nv = subprocess.run([node_bin, "--version"], capture_output=True, text=True, timeout=5)
+            node_info = (nv.stdout or nv.stderr).strip() or node_bin
+        except Exception:
+            node_info = node_bin
+        print(f"Node       : {node_info}")
+    else:
+        print("Node       : [WARN] NOT FOUND (syntax verification skipped during patch)")
+        warnings.append("node not found on PATH")
+
+    print(f"Mod dir    : {mod_dir}")
+    required_files = ("main_hook.js", "mod.js", "mod.css")
+    optional_files = ("repatch_after_update.py", "tools/build_icon_catalog.py")
+    for rel in required_files:
+        p = mod_dir / rel
+        if p.exists():
+            print(f"  [OK] {rel} ({p.stat().st_size:,} bytes)")
+        else:
+            print(f"  [ERR] Missing required mod file: {rel}")
+            errors.append(f"Missing required mod file: {rel}")
+    for rel in optional_files:
+        p = mod_dir / rel
+        status_tag = "OK" if p.exists() else "WARN"
+        print(f"  [{status_tag}] {rel}" + ("" if p.exists() else " (missing)"))
+        if not p.exists():
+            warnings.append(f"Missing optional helper: {rel}")
+
+    print(f"ASAR path  : {asar_path}")
+    if not asar_path.exists():
+        print("  [ERR] app.asar not found")
+        errors.append(f"app.asar not found: {asar_path}")
+    else:
+        asar_size = asar_path.stat().st_size
+        asar_sha = _sha256_file(asar_path)
+        print(f"  Size     : {asar_size:,} bytes")
+        print(f"  SHA256   : {asar_sha[:16]}...")
+        try:
+            u_ok, p_ok, i_ok = check_status(asar_path)
+            if u_ok and p_ok and i_ok:
+                print("  Patch    : [OK] PATCHED (utils=True, preload=True, ipc=True)")
+            else:
+                print(f"  Patch    : [WARN] UNPATCHED / OUTDATED (utils={u_ok}, preload={p_ok}, ipc={i_ok})")
+                warnings.append("app.asar is not patched with the latest hooks")
+        except Exception as exc:
+            print(f"  Patch    : [ERR] Failed to inspect app.asar: {exc}")
+            errors.append(f"Failed to inspect app.asar: {exc}")
+
+    bak_path = asar_path.with_suffix(".asar.bak")
+    if bak_path.exists():
+        print(f"Backup     : [OK] {bak_path} ({bak_path.stat().st_size:,} bytes)")
+    else:
+        print(f"Backup     : [WARN] Not found ({bak_path})")
+        warnings.append("No app.asar.bak backup found")
+
+    styles_path = mod_dir / "styles.json"
+    legacy_path = mod_dir / "colors.json"
+    styles_data = None
+    if styles_path.exists():
+        try:
+            styles_data = json.loads(styles_path.read_text(encoding="utf-8"))
+            if not isinstance(styles_data, dict):
+                raise ValueError("styles.json root must be a JSON object")
+            version = styles_data.get("version")
+            if version == 2:
+                for key in ("chats", "projects", "settings"):
+                    if key in styles_data and not isinstance(styles_data[key], dict):
+                        raise ValueError(f"styles.json field '{key}' must be a JSON object")
+            chats_n = len(styles_data.get("chats") or {}) if isinstance(styles_data.get("chats"), dict) else 0
+            projs_n = len(styles_data.get("projects") or {}) if isinstance(styles_data.get("projects"), dict) else 0
+            guides_on = (
+                styles_data.get("settings", {}).get("projectGuides", True)
+                if isinstance(styles_data.get("settings"), dict)
+                else True
+            )
+            print(
+                f"styles.json: [OK] valid (v{version}, chats={chats_n}, projects={projs_n}, "
+                f"projectGuides={bool(guides_on)})"
+            )
+        except Exception as exc:
+            styles_data = None
+            print(f"styles.json: [ERR] invalid JSON/schema: {exc}")
+            errors.append(f"Invalid styles.json: {exc}")
+    elif legacy_path.exists():
+        print(f"styles.json: [OK] not created yet (legacy colors.json present, will auto-migrate)")
+    else:
+        print("styles.json: [OK] not created yet (defaults will be used)")
+
+    custom_dir = mod_dir / "custom_icons"
+    existing_custom_names: set[str] = set()
+    if custom_dir.exists() and custom_dir.is_dir():
+        custom_files = [
+            p for p in custom_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in (".svg", ".png", ".webp", ".ico")
+        ]
+        existing_custom_names = {p.name for p in custom_files}
+        total_kb = sum(p.stat().st_size for p in custom_files) / 1024.0
+        print(f"custom_icons: [OK] {len(custom_files)} file(s) ({total_kb:.1f} KB)")
+    else:
+        print("custom_icons: [OK] none uploaded yet")
+
+    if isinstance(styles_data, dict):
+        missing_custom: set[str] = set()
+        for bucket_name in ("chats", "projects"):
+            bucket = styles_data.get(bucket_name)
+            if not isinstance(bucket, dict):
+                continue
+            for entry in bucket.values():
+                if isinstance(entry, dict):
+                    ic = entry.get("icon")
+                    if isinstance(ic, str) and ic.startswith("custom:"):
+                        fname = ic[7:]
+                        if fname not in existing_custom_names:
+                            missing_custom.add(fname)
+        if missing_custom:
+            print(f"  [WARN] styles.json references missing custom icon(s): {', '.join(sorted(missing_custom))}")
+            warnings.append(f"Missing custom icon files: {', '.join(sorted(missing_custom))}")
+
+    catalog_path = mod_dir / "icons_catalog.json"
+    if not catalog_path.exists():
+        print(f"Catalog    : [ERR] icons_catalog.json missing ({catalog_path})")
+        errors.append("icons_catalog.json is missing")
+    else:
+        try:
+            cat_data = json.loads(catalog_path.read_text(encoding="utf-8"))
+            if not isinstance(cat_data, dict) or not isinstance(cat_data.get("icons"), list):
+                raise ValueError("icons_catalog.json missing 'icons' array")
+            n_icons = len(cat_data["icons"])
+            n_cats = len(cat_data.get("categories") or [])
+            src_sha = cat_data.get("sourceSha256")
+            sha_note = f", sourceSha={src_sha[:12]}..." if isinstance(src_sha, str) and src_sha else ""
+            if n_icons == 0:
+                print(f"Catalog    : [WARN] empty catalog (0 icons{sha_note})")
+                warnings.append("icons_catalog.json contains 0 icons")
+            else:
+                print(f"Catalog    : [OK] valid ({n_icons} icons, {n_cats} categories{sha_note})")
+        except Exception as exc:
+            print(f"Catalog    : [ERR] invalid icons_catalog.json: {exc}")
+            errors.append(f"Invalid icons_catalog.json: {exc}")
+
+    ls_name = "language_server.exe" if sys.platform == "win32" else "language_server"
+    ls_path = asar_path.parent / "bin" / ls_name
+    if ls_path.exists():
+        print(f"LangServer : [OK] {ls_path}")
+    else:
+        print(f"LangServer : [WARN] Not found next to ASAR ({ls_path})")
+        warnings.append(f"language_server not found next to ASAR ({ls_path})")
+
+    print(f"Summary    : {len(errors)} error(s), {len(warnings)} warning(s)")
+    return 1 if errors else 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Antigravity Better Projects ASAR patcher")
     parser.add_argument(
         "--action",
-        choices=("patch", "unpatch", "status"),
+        choices=("patch", "unpatch", "status", "doctor"),
         required=True,
     )
     parser.add_argument("--asar", type=Path, default=DEFAULT_ASAR)
@@ -532,6 +891,8 @@ def main() -> int:
                 return 0
             print(f"UNPATCHED (utils={u_ok}, preload={p_ok}, ipc={i_ok})")
             return 2
+        elif args.action == "doctor":
+            return do_doctor(args.asar, args.mod_dir.resolve())
         elif args.action == "patch":
             do_patch(args.asar, args.mod_dir.resolve())
             return 0

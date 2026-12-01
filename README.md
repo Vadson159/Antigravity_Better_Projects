@@ -20,18 +20,26 @@ A fork of `antigravity-color-labels` expanded to customize both **project folder
 
 ## Features
 
-- **Project Folders & Chats**: Customize colors and icons for both project folders (`Projects`) and individual conversations (with automatic project icon/color sync in `Pinned Conversations` subtitles).
+- **Project Folders & Chats**: Customize colors, icons, and badges for both project folders (`Projects`) and individual conversations (with automatic project icon, color, and alias sync in `Pinned Conversations` subtitles).
 - **Arbitrary Color Palette Picker**:
   - Interactive 2D Saturation/Value canvas + 360° Hue spectrum slider, direct `#HEX` input, native system color picker / eyedropper, quick presets, and recent colors history.
   - 4 fill styles: **Soft**, **Classic** (muted Photoshop-style dark & light theme fills with automatic contrast-aware text), **Vivid**, and **Icon Only** (accent stripe + icon tint without full row fill).
-- **All 585 Built-in Antigravity Icons with Categories & Search**:
-  - **Folders** (41), **Project Folders** (45), **Languages** (113), **Frameworks & Tools** (99), **Dev & AI** (87), **Chats & Work** (86), and **Media & UI** (114), plus **Recent**.
-  - Instant bilingual (English / Russian) keyword search with live per-category counts.
+- **585 Built-in Icons + Emoji + Custom SVG/PNG + Stack Auto-Detect**:
+  - **All 585 built-in Antigravity icons** across 7 categories (**Folders**, **Project Folders**, **Languages**, **Frameworks & Tools**, **Dev & AI**, **Chats & Work**, **Media & UI**) + **Recent** + instant EN / RU search.
+  - **Emoji icons**: 100+ curated project/dev/status emojis plus a custom input for any Unicode emoji.
+  - **Custom SVG / PNG / WebP / ICO uploads**: saved locally in `custom_icons/` with SVG sanitization and instant deletion.
+  - **Auto-detect by project stack**: scans project files (`package.json`, `Cargo.toml`, `pyproject.toml`, `go.mod`, `Dockerfile`, `build.gradle.kts`, `favicon.svg`/`favicon.ico`, etc.) and proposes matching framework/language icons or the project's favicon.
+- **Status Badges & Visual Project Aliases**:
+  - Colored mini status badges (`WIP`, `PROD`, `BUG`, `v2`, or any custom short tag) rendered beside project and chat names.
+  - Visual project aliases (e.g. display `Router Setup` instead of `Orange_Router_Setup`) without renaming folders on disk, keeping the original folder name in tooltips.
+- **Visual "Project → Chats" Indent Guides**:
+  - Optional project-colored vertical indent guide beside expanded project chat lists so project groups stand out clearly from one another.
 - **Native Right-Click Menu + `⋮` Dropdown**:
-  - Adds a single concise **Appearance ▸** submenu (with **Palette…**, **Icon…**, quick HiDPI color swatches, and conditional reset actions) to both project and conversation menus.
-  - Injects quick swatches, a palette button, and an icon picker button into both project and chat `⋮` dropdowns.
-- **Persistent & Synced Storage**: Saves to `styles.json` (with automatic migration from legacy `colors.json`) and stays synced across windows.
-- **Safe Reversible Patcher + Auto-Repatch**: Zero-dependency Python ASAR patcher (`asar_patch.py`), `node --check` validation, `app.asar.bak` backup, and post-update `repatch_after_update.py`.
+  - Adds a concise **Appearance ▸** submenu (with **Palette…**, **Icon…**, **Badge & Alias…**, quick HiDPI color swatches, **Chat Indent Guides** toggle, and conditional reset actions) with locale-independent menu detection.
+  - Injects quick swatches, palette button, and icon picker button into both project and chat `⋮` dropdowns.
+- **Performance & Reliability**:
+  - Filtered `MutationObserver` (skips AI streaming mutations), memoized style painting, event-delegated icon grid with debounced search, `mtimeMs`-cached `styles.json` reads, structural icon catalog extraction, and automatic catalog rebuild after Antigravity updates.
+- **Safe Reversible Patcher + Cross-Platform Scripts + Doctor**: Zero-dependency Python ASAR patcher (`asar_patch.py`), `node --check` validation, `app.asar.bak` backup, `install.sh` / `uninstall.sh` for macOS & Linux, `--action doctor` diagnostics, and post-update `repatch_after_update.py`.
 
 ## Installation
 
@@ -45,15 +53,28 @@ Or double-click **`Install.cmd`**.
 
 ### macOS / Linux
 
-Close Antigravity first, then run:
+```bash
+chmod +x install.sh uninstall.sh
+./install.sh --force-close
+```
+
+Or manually (close Antigravity first):
 
 ```bash
 python3 asar_patch.py --action patch
 ```
 
+## Diagnostics (`doctor`)
+
+Check patch status, ASAR path, backup, `styles.json`, `custom_icons/`, and `icons_catalog.json`:
+
+```bash
+python3 asar_patch.py --action doctor
+```
+
 ## Rebuilding the Icon Catalog
 
-After future Antigravity updates that add new built-in icons, regenerate `icons_catalog.json`:
+After future Antigravity updates that add new built-in icons, `repatch_after_update.py` automatically rebuilds the catalog when `language_server` changes. You can also run it manually:
 
 ```bash
 python tools/build_icon_catalog.py
@@ -61,11 +82,8 @@ python tools/build_icon_catalog.py
 
 ## Uninstall / Rollback
 
-Double-click **`Uninstall.cmd`** or run:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\unpatch.ps1 -ForceClose
-```
+- **Windows**: Double-click **`Uninstall.cmd`** or run `powershell -ExecutionPolicy Bypass -File .\unpatch.ps1 -ForceClose`.
+- **macOS / Linux**: Run `./uninstall.sh --force-close` or `python3 asar_patch.py --action unpatch`.
 
 ## License
 

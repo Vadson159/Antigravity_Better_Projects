@@ -9,6 +9,18 @@ $ErrorActionPreference = 'Stop'
 $ModDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $PatcherPy = Join-Path $ModDir 'asar_patch.py'
 
+if (-not $AsarPath -or -not (Test-Path -LiteralPath $AsarPath -PathType Leaf)) {
+    throw "app.asar not found: $AsarPath"
+}
+
+if ($PSBoundParameters.ContainsKey('AsarPath') -and -not $PSBoundParameters.ContainsKey('ExePath')) {
+    $resolvedAsar = (Resolve-Path -LiteralPath $AsarPath).Path
+    $asarDir = Split-Path -Parent $resolvedAsar
+    $parentDir = if ($asarDir) { Split-Path -Parent $asarDir } else { '' }
+    $derivedExe = if ($parentDir) { Join-Path $parentDir 'Antigravity.exe' } else { '' }
+    $ExePath = if ($derivedExe -and (Test-Path -LiteralPath $derivedExe -PathType Leaf)) { $derivedExe } else { '' }
+}
+
 $procs = Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue
 $wasRunning = $false
 if ($procs) {
@@ -25,6 +37,9 @@ if ($procs) {
         if (-not (Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue)) { break }
         Start-Sleep -Milliseconds 300
     }
+    if (Get-Process -Name 'Antigravity' -ErrorAction SilentlyContinue) {
+        throw "Antigravity did not stop in time. Close it manually and run unpatch.ps1 again."
+    }
     Start-Sleep -Milliseconds 500
     $wasRunning = $true
 }
@@ -37,7 +52,7 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "Done! Original app.asar restored." -ForegroundColor Green
 
-if ((-not $NoRelaunch) -and $wasRunning -and (Test-Path $ExePath)) {
+if ((-not $NoRelaunch) -and $wasRunning -and $ExePath -and (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
     Write-Host "Launching Antigravity..." -ForegroundColor Cyan
     Start-Process -FilePath $ExePath
 }
